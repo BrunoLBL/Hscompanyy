@@ -28,10 +28,26 @@ dist-ssr
 .wwebjs_cache
 .puppeteer
 
-# Environment
+# Environment & Credentials (nunca versionar chaves reais)
 .env
 .env.*
 !.env.example
+test-supabase.js
+*.secret.*
+secrets.*
+*.pem
+*.key
+*.p12
+*.pfx
 
-# Dados da clínica (salvos localmente)
+# CLI / Deploy local state
+.netlify/
+.supabase/
+
+# Dados e backups da clínica (salvos/exportados localmente)
 data/
+backups/
+hscorp_backup_*.json
+hscorp_pacientes_*.json
+*.bak
+*.sql

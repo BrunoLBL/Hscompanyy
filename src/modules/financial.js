@@ -1,5 +1,5 @@
 import { icon } from '../utils/icons.js';
-import { formatCurrency, formatDate, escapeHTML, localDateStr, chartColors } from '../utils/helpers.js';
+import { formatCurrency, formatDate, escapeHTML, localDateStr, toLocalDateKey, chartColors } from '../utils/helpers.js';
 import { getTransactions, saveTransaction, deleteTransaction, getPatients } from '../modules/store.js';
 import { openModal, closeAllModals } from '../components/modal.js';
 import { toast } from '../components/toast.js';
@@ -13,42 +13,60 @@ let filterPeriod = 'month';
 let filterStatus = 'all';
 let currentPage = 1;
 
+function getPeriodRange(period, now = new Date()) {
+  const brasiliaDateStr = localDateStr(now);
+  if (period === 'day') {
+    return { start: brasiliaDateStr, end: brasiliaDateStr };
+  }
+  if (period === 'month') {
+    const monthPrefix = brasiliaDateStr.substring(0, 7);
+    return { start: `${monthPrefix}-01`, end: `${monthPrefix}-31` };
+  }
+  if (period === 'week') {
+    const [bYear, bMonth, bDay] = brasiliaDateStr.split('-').map(Number);
+    const today = new Date(bYear, bMonth - 1, bDay);
+    const day = today.getDay();
+    const diffToMonday = day === 0 ? 6 : day - 1; // Segunda-feira
+    const startOfWeek = new Date(today);
+    startOfWeek.setDate(today.getDate() - diffToMonday);
+    const endOfWeek = new Date(startOfWeek);
+    endOfWeek.setDate(startOfWeek.getDate() + 6); // Domingo
+    return { start: localDateStr(startOfWeek), end: localDateStr(endOfWeek) };
+  }
+  return null;
+}
+
+function matchesPeriod(txDate, period, now = new Date()) {
+  if (period === 'all') return true;
+  const dateKey = toLocalDateKey(txDate);
+  if (!dateKey) return false;
+  const range = getPeriodRange(period, now);
+  if (!range) return true;
+  return dateKey >= range.start && dateKey <= range.end;
+}
+
+function compareTransactionsDesc(a, b) {
+  const da = toLocalDateKey(a.date);
+  const db = toLocalDateKey(b.date);
+  if (da !== db) return db.localeCompare(da);
+  const ta = new Date(a.createdAt || a.updatedAt || 0).getTime() || 0;
+  const tb = new Date(b.createdAt || b.updatedAt || 0).getTime() || 0;
+  if (ta !== tb) return tb - ta;
+  return String(b.id || '').localeCompare(String(a.id || ''));
+}
+
 export function renderFinancial(container) {
   charts.forEach(c => c.destroy()); charts = [];
   const transactions = getTransactions();
   const now = new Date();
 
-  // Filter by period
-  let filtered = [...transactions];
-  const brasiliaDateStr = localDateStr(now);
-
-  if (filterPeriod === 'day') {
-    filtered = filtered.filter(t => t.date && t.date === brasiliaDateStr);
-  } else if (filterPeriod === 'month') {
-    const currentMonthStr = brasiliaDateStr.substring(0, 7);
-    filtered = filtered.filter(t => t.date && t.date.startsWith(currentMonthStr));
-  } else if (filterPeriod === 'week') {
-    const [bYear, bMonth, bDay] = brasiliaDateStr.split('-').map(Number);
-    const today = new Date(bYear, bMonth - 1, bDay);
-    const day = today.getDay();
-    const diffToMonday = day === 0 ? 6 : day - 1; // Segunda-feira
-    
-    const startOfWeek = new Date(today);
-    startOfWeek.setDate(today.getDate() - diffToMonday);
-    
-    const endOfWeek = new Date(startOfWeek);
-    endOfWeek.setDate(startOfWeek.getDate() + 6); // Domingo
-    
-    const startStr = `${startOfWeek.getFullYear()}-${String(startOfWeek.getMonth() + 1).padStart(2, '0')}-${String(startOfWeek.getDate()).padStart(2, '0')}`;
-    const endStr = `${endOfWeek.getFullYear()}-${String(endOfWeek.getMonth() + 1).padStart(2, '0')}-${String(endOfWeek.getDate()).padStart(2, '0')}`;
-    
-    filtered = filtered.filter(t => t.date && t.date >= startStr && t.date <= endStr);
-  }
+  // Filter by period (usando chave local normalizada para funcionar com YYYY-MM-DD e ISO)
+  let filtered = transactions.filter(t => matchesPeriod(t.date, filterPeriod, now));
   if (filterType !== 'all') filtered = filtered.filter(t => t.type === filterType);
   if (filterStatus !== 'all') filtered = filtered.filter(t => t.status === filterStatus);
 
-  // Sorting strictly newest to oldest
-  filtered.sort((a, b) => new Date(b.date) - new Date(a.date));
+  // Ordenação determinística: data mais recente -> horário de criação mais recente no topo
+  filtered.sort(compareTransactionsDesc);
 
   const totalIncome = filtered.filter(t => t.type === 'income').reduce((s, t) => s + (Number(t.amount) || 0), 0);
   const totalExpense = filtered.filter(t => t.type === 'expense').reduce((s, t) => s + (Number(t.amount) || 0), 0);
@@ -129,7 +147,7 @@ export function renderFinancial(container) {
   document.getElementById('finPeriod').onchange = e => { filterPeriod = e.target.value; currentPage = 1; renderFinancial(container); };
   document.getElementById('finType').onchange = e => { filterType = e.target.value; currentPage = 1; renderFinancial(container); };
   document.getElementById('finStatus').onchange = e => { filterStatus = e.target.value; currentPage = 1; renderFinancial(container); };
-  
+
   // Liga eventos da nova paginação
   bindPagination(container, 'financial', (newPage) => {
     currentPage = newPage;
@@ -140,8 +158,7 @@ export function renderFinancial(container) {
     if (confirm('Confirmar pagamento deste lançamento?')) {
       const tx = getTransactions().find(t => t.id === b.dataset.confirm);
       if (tx) {
-        tx.status = 'paid';
-        saveTransaction(tx);
+        saveTransaction({ ...tx, status: 'paid' });
         toast.success('Pagamento confirmado!');
         renderFinancial(container);
       }
@@ -158,7 +175,7 @@ export function renderFinancial(container) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     months.push(d.toLocaleDateString('pt-BR', { month: 'short' }));
     const monthStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const mt = transactions.filter(t => t.date && t.date.startsWith(monthStr));
+    const mt = transactions.filter(t => toLocalDateKey(t.date).startsWith(monthStr));
     incArr.push(mt.filter(t => t.type === 'income').reduce((s, t) => s + (Number(t.amount) || 0), 0));
     expArr.push(mt.filter(t => t.type === 'expense').reduce((s, t) => s + (Number(t.amount) || 0), 0));
   }
@@ -197,13 +214,13 @@ function openTransactionForm(type, parentContainer) {
 
   // Track selected patient for autocomplete
   let selectedPatientId = null;
-  let selectedPatientName = null;
+  let isSubmitting = false;
 
   const modal = openModal({
     title: type === 'income' ? 'Nova Receita' : 'Nova Despesa',
     content: `
       <div class="form-row">
-        <div class="form-group"><label>Valor (R$) *</label><input type="number" id="txAmount" step="0.01" min="0"/></div>
+        <div class="form-group"><label>Valor (R$) *</label><input type="number" id="txAmount" step="0.01" min="0.01"/></div>
         <div class="form-group"><label>Data *</label><input type="date" id="txDate" value="${localDateStr()}"/></div>
       </div>
       <div class="form-row">
@@ -224,9 +241,11 @@ function openTransactionForm(type, parentContainer) {
       <div class="form-group"><label>Status</label>
         <select id="txStatus"><option value="paid">Pago</option><option value="pending">Pendente</option></select></div>
     `,
-    footer: `<button class="btn btn-secondary" onclick="document.querySelector('.modal-backdrop')?.remove()">Cancelar</button>
+    footer: `<button class="btn btn-secondary" id="cancelTxBtn">Cancelar</button>
       <button class="btn btn-primary" id="saveTxBtn">Salvar</button>`
   });
+
+  modal.querySelector('#cancelTxBtn').onclick = () => modal.remove();
 
   // Setup patient autocomplete
   const searchInput = modal.querySelector('#txPatientSearch');
@@ -238,7 +257,7 @@ function openTransactionForm(type, parentContainer) {
       const q = query.toLowerCase().trim();
       let matches = patients;
       if (q.length > 0) {
-        matches = patients.filter(p => p.name.toLowerCase().includes(q));
+        matches = patients.filter(p => p.name && p.name.toLowerCase().includes(q));
       }
 
       if (matches.length === 0) {
@@ -247,7 +266,7 @@ function openTransactionForm(type, parentContainer) {
         return;
       }
 
-      dropdown.innerHTML = matches.map(p => `
+      dropdown.innerHTML = matches.slice(0, 30).map(p => `
         <div class="autocomplete-item" data-id="${p.id}" data-name="${escapeHTML(p.name)}">
           <span class="autocomplete-item-name">${escapeHTML(p.name)}</span>
           ${p.phone ? `<span class="autocomplete-item-detail">${escapeHTML(p.phone)}</span>` : ''}
@@ -255,11 +274,9 @@ function openTransactionForm(type, parentContainer) {
       `).join('');
       dropdown.classList.add('open');
 
-      // Attach click handlers to each item
       dropdown.querySelectorAll('.autocomplete-item[data-id]').forEach(item => {
         item.addEventListener('click', () => {
           selectedPatientId = item.dataset.id;
-          selectedPatientName = item.dataset.name;
           searchInput.value = item.dataset.name;
           hiddenInput.value = item.dataset.id;
           dropdown.classList.remove('open');
@@ -269,9 +286,7 @@ function openTransactionForm(type, parentContainer) {
     };
 
     searchInput.addEventListener('input', () => {
-      // Clear selection if user edits the text
       selectedPatientId = null;
-      selectedPatientName = null;
       hiddenInput.value = '';
       const q = searchInput.value;
       if (q.length === 0) {
@@ -288,40 +303,81 @@ function openTransactionForm(type, parentContainer) {
       }
     });
 
-    // Close dropdown when clicking outside
+    // Fecha o dropdown ao clicar fora (sem apagar se o usuário clicou em Salvar)
     document.addEventListener('click', function _closeDropdown(e) {
-      if (!e.target.closest('#patientAutocomplete')) {
-        dropdown.classList.remove('open');
-        // If typed something but didn't pick, clear
-        if (!selectedPatientId && searchInput.value) {
-          searchInput.value = '';
-          hiddenInput.value = '';
-        }
-      }
-      // Clean up listener when modal is removed
       if (!document.body.contains(modal)) {
         document.removeEventListener('click', _closeDropdown);
+        return;
+      }
+      if (!e.target.closest('#patientAutocomplete') && !e.target.closest('#saveTxBtn')) {
+        dropdown.classList.remove('open');
+        if (!selectedPatientId && searchInput.value.trim()) {
+          const exact = patients.find(p => p.name && p.name.toLowerCase().trim() === searchInput.value.toLowerCase().trim());
+          if (exact) {
+            selectedPatientId = exact.id;
+            hiddenInput.value = exact.id;
+            searchInput.value = exact.name;
+          } else {
+            searchInput.value = '';
+            hiddenInput.value = '';
+          }
+        }
       }
     });
   }
 
   modal.querySelector('#saveTxBtn').onclick = () => {
-    const amount = +modal.querySelector('#txAmount').value;
-    if (!amount) { toast.error('Informe o valor'); return; }
+    if (isSubmitting) return;
+
+    const amount = Number(modal.querySelector('#txAmount').value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error('Informe um valor válido maior que zero');
+      return;
+    }
+
+    const dateVal = modal.querySelector('#txDate').value;
+    if (!dateVal) {
+      toast.error('Informe a data do lançamento');
+      return;
+    }
+
     const patientEl = modal.querySelector('#txPatient');
-    const patientId = patientEl ? patientEl.value : null;
+    let patientId = patientEl ? patientEl.value : null;
+    if (!patientId && searchInput && searchInput.value.trim()) {
+      const exact = patients.find(p => p.name && p.name.toLowerCase().trim() === searchInput.value.toLowerCase().trim());
+      if (exact) patientId = exact.id;
+    }
     const patient = patientId ? patients.find(p => p.id === patientId) : null;
+    const status = modal.querySelector('#txStatus').value;
 
     const doSave = () => {
+      if (isSubmitting) return;
+      isSubmitting = true;
+      const saveBtn = modal.querySelector('#saveTxBtn');
+      if (saveBtn) saveBtn.disabled = true;
+
       saveTransaction({
-        type, amount, date: modal.querySelector('#txDate').value,
-        description: modal.querySelector('#txDesc').value || (type === 'income' ? 'Receita' : 'Despesa'),
+        type,
+        amount,
+        date: dateVal,
+        description: modal.querySelector('#txDesc').value.trim() || (type === 'income' ? 'Receita' : 'Despesa'),
         category: modal.querySelector('#txCat').value,
         method: modal.querySelector('#txMethod').value,
-        patientId, patientName: patient ? patient.name : null,
-        status: modal.querySelector('#txStatus').value
+        patientId: patient ? patient.id : null,
+        patientName: patient ? patient.name : null,
+        status
       });
-      closeAllModals(); toast.success('Lançamento salvo!'); renderFinancial(parentContainer);
+
+      // Garante que o novo lançamento apareça imediatamente no topo da página 1
+      currentPage = 1;
+      let filterAdjusted = false;
+      if (filterType !== 'all' && filterType !== type) { filterType = 'all'; filterAdjusted = true; }
+      if (filterStatus !== 'all' && filterStatus !== status) { filterStatus = 'all'; filterAdjusted = true; }
+      if (!matchesPeriod(dateVal, filterPeriod, new Date())) { filterPeriod = 'all'; filterAdjusted = true; }
+
+      closeAllModals();
+      toast.success(filterAdjusted ? 'Lançamento salvo! Filtro ajustado para exibir o novo registro.' : 'Lançamento salvo!');
+      renderFinancial(parentContainer);
     };
 
     // Check for pending transactions when saving an income linked to a patient
@@ -330,7 +386,7 @@ function openTransactionForm(type, parentContainer) {
       const pendingTx = allTransactions.filter(t => t.patientId === patientId && t.status === 'pending');
 
       if (pendingTx.length > 0) {
-        const pendingTotal = pendingTx.reduce((sum, t) => sum + (t.amount || 0), 0);
+        const pendingTotal = pendingTx.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
         const confirmModal = openModal({
           title: '⚠️ Pendência Encontrada',
           content: `

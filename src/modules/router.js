@@ -91,11 +91,19 @@ export function initRouter() {
   window.addEventListener('hashchange', handleRoute);
   handleRoute();
 
-  // Re-renderiza a página quando dados são atualizados por outro usuário (Realtime)
-  window.addEventListener('hscorp:data-updated', () => {
-    console.log('🔄 Re-renderizando página (dados atualizados por outro usuário)');
-    toast.info('📡 Dados atualizados por outro usuário');
-    handleRoute();
+  // Re-renderiza a página quando dados são atualizados por outro usuário / outra aba
+  window.addEventListener('hscorp:data-updated', (e) => {
+    const source = e?.detail?.source || 'remote';
+    if (source === 'remote') {
+      console.log('🔄 Re-renderizando página (dados atualizados por outro usuário)');
+      toast.info('📡 Dados atualizados por outro usuário');
+    }
+    const content = document.getElementById('page-content');
+    const active = document.activeElement;
+    const isTypingInPage = content && active && content.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+    if (!isTypingInPage) {
+      handleRoute();
+    }
   });
 }
 

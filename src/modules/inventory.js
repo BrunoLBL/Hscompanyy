@@ -1,5 +1,5 @@
 import { icon } from '../utils/icons.js';
-import { formatCurrency, formatDate, escapeHTML, debounce } from '../utils/helpers.js';
+import { formatCurrency, formatDate, escapeHTML, debounce, parseLocalDate } from '../utils/helpers.js';
 import { getInventory, saveInventoryItem, deleteInventoryItem, getInventoryNotifications, dismissInventoryNotification } from '../modules/store.js';
 import { openModal, closeAllModals } from '../components/modal.js';
 import { toast } from '../components/toast.js';
@@ -10,12 +10,9 @@ let currentInvPage = 1;
 
 export function renderInventory(container) {
   const inventory = getInventory();
-  const lowStock = inventory.filter(i => i.qty <= i.minQty);
-  const expiringSoon = inventory.filter(i => {
-    if (!i.expiry) return false;
-    const diff = (new Date(i.expiry) - new Date()) / (864e5);
-    return diff >= 0 && diff <= 90;
-  });
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const lowStock = inventory.filter(i => Number(i.qty) <= Number(i.minQty));
 
   let filtered = [...inventory];
   if (searchInvTerm) {
@@ -73,9 +70,11 @@ export function renderInventory(container) {
         <thead><tr><th>Produto</th><th>Categoria</th><th>Qtd</th><th>Mín</th><th>Unidade</th><th>Custo Unit.</th><th>Validade</th><th>Status</th><th>Ações</th></tr></thead>
         <tbody>
           ${pageData.map(i => {
-            const isLow = i.qty <= i.minQty;
-            const isExpiring = i.expiry && (new Date(i.expiry) - new Date()) / 864e5 <= 90;
-            const isExpired = i.expiry && new Date(i.expiry) < new Date();
+            const isLow = Number(i.qty) <= Number(i.minQty);
+            const expDate = parseLocalDate(i.expiry);
+            const diffDays = expDate ? (expDate - todayStart) / 864e5 : null;
+            const isExpired = diffDays !== null && diffDays < 0;
+            const isExpiring = diffDays !== null && diffDays >= 0 && diffDays <= 90;
             return `<tr>
               <td style="font-weight:600">${escapeHTML(i.name)}</td>
               <td>${escapeHTML(i.category)}</td>
@@ -99,7 +98,7 @@ export function renderInventory(container) {
   `;
 
   document.getElementById('addItemBtn').onclick = () => openItemForm(null, container);
-  
+
   document.getElementById('invSearchInput')?.addEventListener('input', debounce((e) => {
     searchInvTerm = e.target.value;
     currentInvPage = 1;
@@ -112,7 +111,7 @@ export function renderInventory(container) {
   });
 
   container.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => {
-    const item = inventory.find(i => i.id === b.dataset.edit);
+    const item = getInventory().find(i => i.id === b.dataset.edit);
     if (item) openItemForm(item, container);
   });
   container.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
@@ -128,6 +127,8 @@ export function renderInventory(container) {
 function openItemForm(item, parentContainer) {
   const isEdit = !!item;
   const i = item || { name:'',category:'Material',qty:0,minQty:0,unit:'unidade',cost:0,expiry:'' };
+  let isSubmitting = false;
+
   const modal = openModal({
     title: isEdit ? 'Editar Item' : 'Novo Item',
     content: `
@@ -142,20 +143,31 @@ function openItemForm(item, parentContainer) {
         <div class="form-group"><label>Quantidade Mínima</label><input type="number" id="invMin" value="${i.minQty}" min="0"/></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label>Custo Unitário (R$)</label><input type="number" id="invCost" step="0.01" value="${i.cost}"/></div>
+        <div class="form-group"><label>Custo Unitário (R$)</label><input type="number" id="invCost" step="0.01" min="0" value="${i.cost}"/></div>
         <div class="form-group"><label>Validade</label><input type="date" id="invExp" value="${i.expiry||''}"/></div>
       </div>
     `,
-    footer: `<button class="btn btn-secondary" onclick="document.querySelector('.modal-backdrop')?.remove()">Cancelar</button>
+    footer: `<button class="btn btn-secondary" id="cancelInvBtn">Cancelar</button>
       <button class="btn btn-primary" id="saveInvBtn">${isEdit?'Salvar':'Cadastrar'}</button>`
   });
 
+  modal.querySelector('#cancelInvBtn').onclick = () => modal.remove();
+
   modal.querySelector('#saveInvBtn').onclick = () => {
+    if (isSubmitting) return;
     const name = modal.querySelector('#invName').value.trim();
     if (!name) { toast.error('Nome é obrigatório'); return; }
-    saveInventoryItem({ ...i, name, category: modal.querySelector('#invCat').value, unit: modal.querySelector('#invUnit').value,
-      qty: +modal.querySelector('#invQty').value, minQty: +modal.querySelector('#invMin').value,
-      cost: +modal.querySelector('#invCost').value, expiry: modal.querySelector('#invExp').value || null });
+    isSubmitting = true;
+    saveInventoryItem({
+      ...i,
+      name,
+      category: modal.querySelector('#invCat').value,
+      unit: modal.querySelector('#invUnit').value.trim() || 'unidade',
+      qty: Math.max(0, Number(modal.querySelector('#invQty').value) || 0),
+      minQty: Math.max(0, Number(modal.querySelector('#invMin').value) || 0),
+      cost: Math.max(0, Number(modal.querySelector('#invCost').value) || 0),
+      expiry: modal.querySelector('#invExp').value || null
+    });
     closeAllModals(); toast.success(isEdit ? 'Item atualizado!' : 'Item cadastrado!'); renderInventory(parentContainer);
   };
 }

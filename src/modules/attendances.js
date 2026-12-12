@@ -177,13 +177,16 @@ function openCancelAttendanceModal(attendanceId, parentContainer) {
     closeAllModals();
   });
 
+  let isCancelling = false;
   modal.querySelector('#confirmCancelBtn').addEventListener('click', () => {
+    if (isCancelling) return;
     const reason = modal.querySelector('#cancelReason').value.trim();
     if (!reason) {
       toast.error('Informe o motivo do cancelamento.');
       modal.querySelector('#cancelReason').focus();
       return;
     }
+    isCancelling = true;
 
     // Save the cancelled attendance record
     saveCancelledAttendance({
@@ -385,7 +388,7 @@ function openDashboardPopup(title, appointments, statusKey) {
         </div>
       ` : `
         <div class="att-popup-patient-list">
-          ${appointments.sort((a, b) => a.time.localeCompare(b.time)).map(a => `
+          ${[...appointments].sort((a, b) => (a.time || '').localeCompare(b.time || '')).map(a => `
             <div class="att-popup-patient-item" data-patient-id="${a.patientId}">
               <div class="att-popup-patient-avatar">${escapeHTML(a.patientName).charAt(0).toUpperCase()}</div>
               <div class="att-popup-patient-info">
@@ -516,18 +519,28 @@ function openNewAttendanceModal(parentContainer) {
       modal.querySelector('#toggleAvulsoModeBtn').click();
     }
     
-    modal.querySelector('#attPatient').value = appt.patientId;
+    const patSelect = modal.querySelector('#attPatient');
+    if (appt.patientId && !patSelect.querySelector(`option[value="${appt.patientId}"]`)) {
+      const opt = document.createElement('option');
+      opt.value = appt.patientId;
+      opt.textContent = appt.patientName || 'Paciente';
+      patSelect.appendChild(opt);
+    }
+    patSelect.value = appt.patientId;
     modal.querySelector('#attProc').value = appt.procedure;
     
     const dentistSelect = modal.querySelector('#attDentist');
     if (dentistSelect.querySelector(`option[value="${appt.dentist}"]`)) {
       dentistSelect.value = appt.dentist;
     }
+    if (appt.value) {
+      modal.querySelector('#attValue').value = appt.value;
+    }
     
     modal.dataset.appointmentId = appt.id;
     
     tabAvulso.onclick();
-    toast.info('Preencha o valor para iniciar.');
+    toast.info('Confirme o valor para iniciar.');
     modal.querySelector('#attValue').focus();
   };
 
@@ -550,7 +563,9 @@ function openNewAttendanceModal(parentContainer) {
     }
   });
 
+  let isStartingAtt = false;
   modal.querySelector('#startAttBtn').addEventListener('click', () => {
+    if (isStartingAtt) return;
     let patientId = modal.querySelector('#attPatient').value;
     let patientName = '';
     const procedure = modal.querySelector('#attProc').value;
@@ -559,10 +574,11 @@ function openNewAttendanceModal(parentContainer) {
 
     if (isAvulsoMode) {
       patientName = modal.querySelector('#attPatientName').value.trim();
-      if (!patientName || !procedure || !value) {
+      if (!patientName || !procedure || value === '' || Number(value) < 0) {
         toast.error('Preencha todos os campos obrigatórios (Nome, Procedimento e Valor)');
         return;
       }
+      isStartingAtt = true;
       const newPatient = savePatient({ 
         name: patientName, 
         status: 'active',
@@ -571,11 +587,12 @@ function openNewAttendanceModal(parentContainer) {
       });
       patientId = newPatient.id;
     } else {
-      if (!patientId || !procedure || !value) {
+      if (!patientId || !procedure || value === '' || Number(value) < 0) {
         toast.error('Preencha todos os campos obrigatórios (Paciente, Procedimento e Valor)');
         return;
       }
-      const patient = patients.find(p => p.id === patientId);
+      isStartingAtt = true;
+      const patient = getPatients().find(p => p.id === patientId);
       patientName = patient ? patient.name : 'Desconhecido';
     }
 
@@ -602,11 +619,41 @@ function finishAttendance(id, parentContainer) {
   const attendance = getAttendances().find(a => a.id === id);
   if (!attendance) return;
 
-  if (!confirm('Deseja concluir este atendimento? O valor será lançado no financeiro.')) return;
+  const methods = ['PIX', 'Cartão Crédito', 'Cartão Débito', 'Dinheiro', 'Boleto', 'Convênio'];
+  let isFinishing = false;
 
-  // Utiliza a função centralizada de fechamento
-  if (completeAttendanceProcess(id, 0)) {
-    toast.success('Atendimento concluído e financeiro atualizado!');
-    renderAttendances(parentContainer);
-  }
+  const modal = openModal({
+    title: 'Concluir Atendimento',
+    content: `
+      <p style="margin-bottom:14px;color:var(--text-secondary);font-size:.9rem;">
+        Confirmar conclusão do atendimento de <strong style="color:var(--text)">${escapeHTML(attendance.patientName)}</strong>
+        (${escapeHTML(attendance.procedure)} — <strong>R$ ${Number(attendance.value || 0).toFixed(2).replace('.', ',')}</strong>)?
+      </p>
+      <div class="form-group">
+        <label>Forma de Pagamento (Financeiro)</label>
+        <select id="finishAttMethod">
+          ${methods.map(m => `<option value="${m}">${m}</option>`).join('')}
+        </select>
+      </div>
+    `,
+    footer: `
+      <button class="btn btn-secondary" id="cancelFinishAttBtn">Cancelar</button>
+      <button class="btn btn-primary" id="confirmFinishAttBtn">${icon('check', 16)} Concluir e Lançar</button>
+    `
+  });
+
+  modal.querySelector('#cancelFinishAttBtn').onclick = () => modal.remove();
+  modal.querySelector('#confirmFinishAttBtn').onclick = () => {
+    if (isFinishing) return;
+    isFinishing = true;
+    const method = modal.querySelector('#finishAttMethod').value || 'PIX';
+    if (completeAttendanceProcess(id, 0, method)) {
+      closeAllModals();
+      toast.success('Atendimento concluído e financeiro atualizado!');
+      renderAttendances(parentContainer);
+    } else {
+      closeAllModals();
+      renderAttendances(parentContainer);
+    }
+  };
 }

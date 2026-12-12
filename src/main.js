@@ -3,7 +3,7 @@ import { initStore, getLoggedUser, getData } from './modules/store.js';
 import { registerRoute, initRouter, navigate } from './modules/router.js';
 import { renderSidebar } from './components/sidebar.js';
 import { renderHeader } from './components/header.js';
-import { initToast } from './components/toast.js';
+import { initToast, toast } from './components/toast.js';
 import { initModal } from './components/modal.js';
 import { renderDashboard } from './modules/dashboard.js';
 import { renderAttendances } from './modules/attendances.js';
@@ -28,6 +28,11 @@ async function bootstrap() {
   await initStore();
   initToast();
   initModal();
+
+  // Alerta amigável caso o armazenamento local (localStorage ~5MB) atinja o limite
+  window.addEventListener('hscorp:storage-quota', () => {
+    toast.warning('Armazenamento local cheio (~5MB). Seus dados continuam sendo sincronizados na nuvem, mas recomendamos exportar um backup e remover arquivos PDF muito grandes.');
+  });
 
   // Expõe dados para uso interno removido por questões de segurança
 

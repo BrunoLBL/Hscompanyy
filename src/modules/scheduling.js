@@ -94,7 +94,7 @@ function renderMonthView(calView, appointments, y, m, parentContainer) {
   // Current month days
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    const dayAppts = appointments.filter(a => a.date === dateStr).sort((a, b) => a.time.localeCompare(b.time));
+    const dayAppts = appointments.filter(a => a.date === dateStr).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
     const isTodayClass = (today.getFullYear() === y && today.getMonth() === m && today.getDate() === d) ? ' today' : '';
 
     html += `<div class="calendar-cell${isTodayClass}" data-date="${dateStr}">
@@ -134,7 +134,7 @@ function renderMonthView(calView, appointments, y, m, parentContainer) {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const dateStr = btn.dataset.date;
-      const dayAppts = appointments.filter(a => a.date === dateStr).sort((a, b) => a.time.localeCompare(b.time));
+      const dayAppts = appointments.filter(a => a.date === dateStr).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
       openDayAppointmentsModal(dateStr, dayAppts, parentContainer);
     });
   });
@@ -232,11 +232,42 @@ function openApptDetail(appt, parentContainer) {
     saveAppointment({ ...appt, status: 'confirmed' }); closeAllModals(); toast.success('Consulta confirmada!'); renderScheduling(parentContainer);
   });
   modal.querySelector('#completeAppt')?.addEventListener('click', () => {
-    if (confirm('Deseja concluir esta consulta? O valor será lançado no financeiro.')) {
-      if (completeAppointmentProcess(appt.id)) {
-        closeAllModals(); toast.success('Consulta concluída e financeiro atualizado!'); renderScheduling(parentContainer);
+    const methods = ['PIX', 'Cartão Crédito', 'Cartão Débito', 'Dinheiro', 'Boleto', 'Convênio'];
+    let isCompleting = false;
+    const payModal = openModal({
+      title: 'Concluir Consulta',
+      content: `
+        <p style="margin-bottom:14px;color:var(--text-secondary);font-size:.9rem;">
+          Concluir a consulta de <strong style="color:var(--text)">${escapeHTML(appt.patientName)}</strong>
+          (${escapeHTML(appt.procedure)} — <strong>R$ ${Number(appt.value || 0).toFixed(2).replace('.', ',')}</strong>)?
+        </p>
+        ${Number(appt.value || 0) > 0 ? `
+        <div class="form-group">
+          <label>Forma de Pagamento (Financeiro)</label>
+          <select id="completeApptMethod">
+            ${methods.map(m => `<option value="${m}">${m}</option>`).join('')}
+          </select>
+        </div>` : ''}
+      `,
+      footer: `
+        <button class="btn btn-secondary" id="cancelCompleteApptBtn">Cancelar</button>
+        <button class="btn btn-primary" id="confirmCompleteApptBtn">${icon('check', 16)} Confirmar Conclusão</button>
+      `
+    });
+    payModal.querySelector('#cancelCompleteApptBtn').onclick = () => payModal.remove();
+    payModal.querySelector('#confirmCompleteApptBtn').onclick = () => {
+      if (isCompleting) return;
+      isCompleting = true;
+      const method = payModal.querySelector('#completeApptMethod')?.value || 'PIX';
+      if (completeAppointmentProcess(appt.id, method)) {
+        closeAllModals();
+        toast.success('Consulta concluída e financeiro atualizado!');
+        renderScheduling(parentContainer);
+      } else {
+        closeAllModals();
+        renderScheduling(parentContainer);
       }
-    }
+    };
   });
 }
 
@@ -281,17 +312,21 @@ function openApptForm(defaults = {}, parentContainer) {
       <button class="btn btn-primary" id="saveApptBtn">Agendar</button>`
   });
 
+  let isSavingAppt = false;
   modal.querySelector('#saveApptBtn').onclick = () => {
+    if (isSavingAppt) return;
     const patientId = modal.querySelector('#apptPatient').value;
     const proc = modal.querySelector('#apptProc').value;
     if (!patientId || !proc) { toast.error('Preencha paciente e procedimento'); return; }
     const patient = patients.find(p => p.id === patientId);
+    if (!patient) { toast.error('Paciente inválido'); return; }
+    isSavingAppt = true;
     saveAppointment({
       patientId, patientName: patient.name,
       date: modal.querySelector('#apptDate').value, time: modal.querySelector('#apptTime').value,
       duration: +modal.querySelector('#apptDur').value, procedure: proc,
       dentist: modal.querySelector('#apptDentist').value, status: 'pending',
-      value: Number(modal.querySelector('#apptValue').value) || 0,
+      value: Math.max(0, Number(modal.querySelector('#apptValue').value) || 0),
       notes: modal.querySelector('#apptNotes').value.trim()
     });
     closeAllModals(); toast.success('Consulta agendada com sucesso!');
@@ -418,7 +453,7 @@ function openFaltasModal() {
     return allAppts.filter(a => {
       if (a.date < startDate || a.date > endDate) return false;
       return isNoShow(a, now);
-    }).sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time));
+    }).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.time || '').localeCompare(a.time || ''));
   }
 
   // Period helpers

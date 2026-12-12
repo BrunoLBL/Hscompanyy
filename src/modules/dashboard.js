@@ -1,6 +1,6 @@
 import { icon } from '../utils/icons.js';
-import { formatCurrency, formatDate, isToday, isNoShow, escapeHTML, parseLocalDate, chartColors } from '../utils/helpers.js';
-import { getPatients, getAppointments, getTransactions, getInventory, getCurrentUser } from '../modules/store.js';
+import { formatCurrency, formatDate, isToday, isNoShow, escapeHTML, parseLocalDate, toLocalDateKey, chartColors } from '../utils/helpers.js';
+import { getPatients, getAppointments, getTransactions, getInventory, getLoggedUser } from '../modules/store.js';
 import { Chart, registerables } from 'chart.js';
 Chart.register(...registerables);
 
@@ -14,21 +14,19 @@ export function renderDashboard(container) {
   const appointments = getAppointments();
   const transactions = getTransactions();
   const inventory = getInventory();
-  
-  const currentUser = getCurrentUser();
-  const isAdmin = currentUser === 'Administrador';
-  
+
+  const loggedUser = getLoggedUser();
+  const isAdmin = loggedUser?.role === 'admin' || (loggedUser?.permissions || []).includes('financeiro');
+
   const activePatients = patients.filter(p => p.status === 'active').length;
   const todayAppts = appointments.filter(a => isToday(a.date) && a.status !== 'cancelled');
   const now = new Date();
-  const thisMonth = transactions.filter(t => {
-    const d = parseLocalDate(t.date);
-    return d && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-  });
+  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const thisMonth = transactions.filter(t => toLocalDateKey(t.date).startsWith(currentMonthKey));
   const monthIncome = thisMonth.filter(t => t.type === 'income').reduce((s, t) => s + (Number(t.amount) || 0), 0);
   const monthExpense = thisMonth.filter(t => t.type === 'expense').reduce((s, t) => s + (Number(t.amount) || 0), 0);
   const lowStock = inventory.filter(i => i.qty <= i.minQty).length;
-  
+
   const pendingPayments = transactions.filter(t => t.status === 'pending').length;
 
   container.innerHTML = `
@@ -56,7 +54,7 @@ export function renderDashboard(container) {
       <div class="card kpi-card">
         <div class="kpi-icon" style="background:rgba(245,166,35,.1);color:var(--accent-warn)">${icon('dollar',24)}</div>
         <div class="kpi-info"><h3>${formatCurrency(monthIncome)}</h3><span>Receita do Mês</span>
-          <div class="kpi-trend ${monthIncome>monthExpense?'up':'down'}">${icon(monthIncome>monthExpense?'trendUp':'trendDown',14)} Saldo: ${formatCurrency(monthIncome-monthExpense)}</div>
+          <div class="kpi-trend ${monthIncome>=monthExpense?'up':'down'}">${icon(monthIncome>=monthExpense?'trendUp':'trendDown',14)} Saldo: ${formatCurrency(monthIncome-monthExpense)}</div>
         </div>
       </div>
       ` : ''}
@@ -80,10 +78,10 @@ export function renderDashboard(container) {
         <h4 style="font-size:.95rem;font-weight:600;margin-bottom:16px">Consultas de Hoje</h4>
         ${todayAppts.length === 0 ? '<div class="empty-state"><p>Nenhuma consulta agendada para hoje</p></div>' : `
         <div style="display:flex;flex-direction:column;gap:8px">
-          ${todayAppts.sort((a,b)=>a.time.localeCompare(b.time)).slice(0,6).map(a => `
+          ${[...todayAppts].sort((a,b)=>(a.time||'').localeCompare(b.time||'')).slice(0,6).map(a => `
             <div style="display:flex;align-items:center;gap:12px;padding:10px;border-radius:var(--radius-sm);background:var(--bg);cursor:pointer" 
                  onclick="location.hash='#/prontuario/${a.patientId}'">
-              <div style="font-weight:700;color:var(--primary);min-width:50px;font-size:.85rem">${a.time}</div>
+              <div style="font-weight:700;color:var(--primary);min-width:50px;font-size:.85rem">${escapeHTML(a.time||'')}</div>
               <div style="flex:1">
                 <div style="font-weight:600;font-size:.85rem">${escapeHTML(a.patientName)}</div>
                 <div style="font-size:.75rem;color:var(--text-muted)">${escapeHTML(a.procedure)} · ${escapeHTML(a.dentist)}</div>
@@ -109,7 +107,7 @@ export function renderDashboard(container) {
           <div style="display:flex;align-items:center;gap:10px;padding:10px;border-radius:var(--radius-sm);background:rgba(30,111,217,.06)">
             <div style="color:var(--primary)">${icon('calendar',18)}</div>
             <div><div style="font-weight:600;font-size:.82rem">Próxima semana</div>
-            <div style="font-size:.72rem;color:var(--text-muted)">${appointments.filter(a=>{const d=parseLocalDate(a.date);if(!d)return false;const diff=(d-now)/(864e5);return diff>0&&diff<=7&&a.status!=='cancelled'}).length} consultas agendadas</div></div>
+            <div style="font-size:.72rem;color:var(--text-muted)">${appointments.filter(a=>{const d=parseLocalDate(a.date);if(!d)return false;const today0=new Date(now.getFullYear(),now.getMonth(),now.getDate());const diff=(d-today0)/(864e5);return diff>=1&&diff<=7&&a.status!=='cancelled'}).length} consultas agendadas</div></div>
           </div>
         </div>
       </div>
@@ -124,10 +122,8 @@ export function renderDashboard(container) {
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       months.push(d.toLocaleDateString('pt-BR', { month: 'short' }));
-      const mt = transactions.filter(t => {
-        const td = parseLocalDate(t.date);
-        return td && td.getMonth() === d.getMonth() && td.getFullYear() === d.getFullYear();
-      });
+      const monthStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const mt = transactions.filter(t => toLocalDateKey(t.date).startsWith(monthStr));
       incomes.push(mt.filter(t => t.type === 'income').reduce((s, t) => s + (Number(t.amount) || 0), 0));
       expenses.push(mt.filter(t => t.type === 'expense').reduce((s, t) => s + (Number(t.amount) || 0), 0));
     }
@@ -151,11 +147,24 @@ export function renderDashboard(container) {
       }));
     }
 
-    // Category Chart
+    // Category Chart — agrupa por categoria real (e preserva excedente em "Outros" sem descartar valores)
     const cats = {};
-    thisMonth.filter(t => t.type === 'income').forEach(t => { cats[t.description || 'Outros'] = (cats[t.description || 'Outros'] || 0) + (Number(t.amount) || 0); });
-    const catLabels = Object.keys(cats).slice(0, 8);
-    const catValues = catLabels.map(k => cats[k]);
+    thisMonth.filter(t => t.type === 'income').forEach(t => {
+      const key = (t.category && t.category.trim()) || 'Outros';
+      cats[key] = (cats[key] || 0) + (Number(t.amount) || 0);
+    });
+    const sortedCats = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+    let catLabels = [];
+    let catValues = [];
+    if (sortedCats.length <= 8) {
+      catLabels = sortedCats.map(([k]) => k);
+      catValues = sortedCats.map(([, v]) => v);
+    } else {
+      const top7 = sortedCats.slice(0, 7);
+      const restSum = sortedCats.slice(7).reduce((s, [, v]) => s + v, 0);
+      catLabels = [...top7.map(([k]) => k), 'Outras'];
+      catValues = [...top7.map(([, v]) => v), restSum];
+    }
 
     const ctx2 = document.getElementById('categoryChart');
     if (ctx2) {

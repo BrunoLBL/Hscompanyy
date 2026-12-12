@@ -1,5 +1,5 @@
 import { icon } from '../utils/icons.js';
-import { formatCurrency, formatDate, escapeHTML, chartColors } from '../utils/helpers.js';
+import { formatCurrency, formatDate, escapeHTML, chartColors, parseLocalDate, toLocalDateKey } from '../utils/helpers.js';
 import { getPatients, getAppointments, getTransactions } from '../modules/store.js';
 import { paginate, renderPagination, bindPagination } from '../components/pagination.js';
 import { Chart, registerables } from 'chart.js';
@@ -61,7 +61,7 @@ export function renderReports(container) {
       <tbody>${pagePatients.map(p => {
         const pTx = transactions.filter(t => t.patientId === p.id && t.type === 'income');
         const pAppts = appointments.filter(a => a.patientId === p.id);
-        const lastAppt = pAppts.sort((a,b) => new Date(b.date)-new Date(a.date))[0];
+        const lastAppt = [...pAppts].sort((a,b) => toLocalDateKey(b.date).localeCompare(toLocalDateKey(a.date)))[0];
         return `<tr><td style="font-weight:600;cursor:pointer" onclick="location.hash='#/prontuario/${p.id}'">${escapeHTML(p.name)}</td>
           <td style="font-weight:600;color:var(--accent)">${formatCurrency(pTx.reduce((s,t)=>s+(Number(t.amount)||0),0))}</td>
           <td>${pAppts.length}</td><td>${lastAppt ? formatDate(lastAppt.date) : '-'}</td></tr>`;
@@ -81,7 +81,10 @@ export function renderReports(container) {
   for (let i = 5; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     pMonths.push(d.toLocaleDateString('pt-BR', { month: 'short' }));
-    pCounts.push(patients.filter(p => { const cd = new Date(p.createdAt); return cd.getMonth() === d.getMonth() && cd.getFullYear() === d.getFullYear(); }).length);
+    pCounts.push(patients.filter(p => {
+      const cd = parseLocalDate(p.createdAt);
+      return cd && cd.getMonth() === d.getMonth() && cd.getFullYear() === d.getFullYear();
+    }).length);
   }
   const c1 = document.getElementById('rpPatientsChart');
   if (c1) charts.push(new Chart(c1, { type: 'bar', data: { labels: pMonths, datasets: [{ label: 'Novos', data: pCounts, backgroundColor: 'rgba(30,111,217,.6)', borderRadius: 6 }] },
@@ -94,13 +97,13 @@ export function renderReports(container) {
       backgroundColor: ['#1E6FD9','#00C48C','#F5A623','#E74C3C'], borderWidth: 0 }] },
     options: { responsive: true, maintainAspectRatio: false, cutout: '60%', plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, font: { family: 'Inter', size: 11 } } } } } }));
 
-  // Revenue chart
+  // Revenue chart (normalizado com toLocalDateKey para suportar YYYY-MM-DD e ISO)
   const rMonths = []; const rInc = []; const rExp = [];
   for (let i = 5; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     rMonths.push(d.toLocaleDateString('pt-BR', { month: 'short' }));
     const monthStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const mt = transactions.filter(t => t.date && t.date.startsWith(monthStr));
+    const mt = transactions.filter(t => toLocalDateKey(t.date).startsWith(monthStr));
     rInc.push(mt.filter(t => t.type === 'income').reduce((s, t) => s + (Number(t.amount) || 0), 0));
     rExp.push(mt.filter(t => t.type === 'expense').reduce((s, t) => s + (Number(t.amount) || 0), 0));
   }
@@ -113,7 +116,7 @@ export function renderReports(container) {
 
   // Procedures chart
   const procs = {};
-  appointments.filter(a => a.status === 'completed').forEach(a => { procs[a.procedure] = (procs[a.procedure] || 0) + 1; });
+  appointments.filter(a => a.status === 'completed').forEach(a => { procs[a.procedure || 'Outro'] = (procs[a.procedure || 'Outro'] || 0) + 1; });
   const sorted = Object.entries(procs).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const c4 = document.getElementById('rpProcChart');
   if (c4) charts.push(new Chart(c4, { type: 'bar', data: { labels: sorted.map(s => s[0]),

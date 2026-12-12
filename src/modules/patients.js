@@ -153,8 +153,10 @@ export function openPatientForm(patient = null) {
     footer: `<button class="btn btn-secondary" id="cancelPatient">Cancelar</button><button class="btn btn-primary" id="savePatient">${isEdit?'Salvar Alterações':'Cadastrar'}</button>`
   });
 
+  let isSavingPatient = false;
   modal.querySelector('#cancelPatient').onclick = () => closeAllModals();
   modal.querySelector('#savePatient').onclick = () => {
+    if (isSavingPatient) return;
     const name = modal.querySelector('#pName').value.trim();
     if (!name) { toast.error('Nome é obrigatório'); return; }
 
@@ -165,6 +167,8 @@ export function openPatientForm(patient = null) {
     const tagsInput = modal.querySelector('#pTags').value;
     const tagsArray = tagsInput.split(',').map(t=>t.trim().toUpperCase()).filter(Boolean);
     if (tagsArray.length === 0) { toast.error('É obrigatório adicionar pelo menos uma tag'); return; }
+
+    isSavingPatient = true;
 
     const data = {
       ...p,

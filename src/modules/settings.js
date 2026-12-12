@@ -1,6 +1,6 @@
 import { icon } from '../utils/icons.js';
-import { getData, exportData, importData, resetStore, getCurrentUser, forceSync, lastSyncTime, syncStatus, saveAll, trackDeletion, flushSync, getLoggedUser, getUsers, saveUser, deleteUser, getSystemLogs, addLog } from '../modules/store.js';
-import { generateId, hashPassword } from '../utils/helpers.js';
+import { getData, exportData, importData, resetStore, getCurrentUser, forceSync, lastSyncTime, syncStatus, saveAll, trackDeletion, flushSync, getLoggedUser, getUsers, saveUser, deleteUser, getSystemLogs, addLog, ensureDentistUsers } from '../modules/store.js';
+import { generateId, hashPassword, escapeHTML } from '../utils/helpers.js';
 import { toast } from '../components/toast.js';
 import { openModal, closeAllModals } from '../components/modal.js';
 
@@ -29,7 +29,7 @@ export function renderSettings(container) {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
       <div class="card">
         <h4 style="font-weight:600;margin-bottom:16px">${icon('settings',18)} Dados da Clínica</h4>
-        ${isAdmin ? `<div class="form-group"><label>Nome da Clínica</label><input type="text" id="clinicName" value="${settings.clinicName||'HS Corp'}"/></div>` : ''}
+        ${isAdmin ? `<div class="form-group"><label>Nome da Clínica</label><input type="text" id="clinicName" value="${escapeHTML(settings.clinicName||'HS Corp')}"/></div>` : ''}
         <div class="form-group">
           <label>Dentistas Cadastrados</label>
           <div id="dentistsList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
@@ -113,6 +113,7 @@ export function renderSettings(container) {
 
   // ─── Dentistas ───────────────────────────────────────────
   let currentDentists = [...(settings.dentists || [])];
+  const removedDentistIds = [];
 
   function resizeImage(file, maxWidth, maxHeight) {
     return new Promise((resolve, reject) => {
@@ -151,7 +152,7 @@ export function renderSettings(container) {
       return `
       <div class="dentist-item" data-id="${d.id}" style="display:flex;align-items:center;gap:12px;padding:8px;background:var(--bg-lighter);border:1px solid var(--border);border-radius:var(--radius-sm);">
         <div style="position:relative;width:40px;height:40px;border-radius:50%;background:var(--border);overflow:hidden;flex-shrink:0;">
-          ${d.photo ? `<img src="${d.photo}" style="width:100%;height:100%;object-fit:cover;">` : `<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:var(--text-muted);font-weight:bold;">${d.name.charAt(0)}</div>`}
+          ${d.photo ? `<img src="${d.photo}" style="width:100%;height:100%;object-fit:cover;">` : `<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:var(--text-muted);font-weight:bold;">${escapeHTML(d.name.charAt(0))}</div>`}
           <label style="position:absolute;bottom:0;right:0;background:var(--primary);color:#fff;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;cursor:pointer;" title="Alterar foto">
             ${icon('edit', 10)}
             <input type="file" class="dentist-photo-input" data-id="${d.id}" accept="image/*" style="display:none;">
@@ -159,7 +160,7 @@ export function renderSettings(container) {
         </div>
         <div style="flex:1;">
           <div style="font-weight:600;display:flex;align-items:center;gap:8px;">
-            ${d.name}
+            ${escapeHTML(d.name)}
             <span style="font-size:0.7rem;padding:2px 6px;border-radius:10px;background:${typeColor};color:#fff;">${typeLabel}</span>
           </div>
         </div>
@@ -172,7 +173,7 @@ export function renderSettings(container) {
       btn.onclick = (e) => {
         const id = e.currentTarget.dataset.id;
         currentDentists = currentDentists.filter(d => d.id !== id);
-        trackDeletion(data, id); // Registra a deleção no histórico
+        removedDentistIds.push(id);
         renderDentistsList();
       };
     });
@@ -212,16 +213,20 @@ export function renderSettings(container) {
 
   // ─── Salvar configurações ───────────────────────────────────────────
   document.getElementById('saveSettings').onclick = () => {
-    data.settings = {
-      ...settings,
-      dentists: currentDentists
-    };
+    const latest = getData();
+    if (!latest.settings) latest.settings = {};
+    removedDentistIds.forEach(id => trackDeletion(latest, id));
+    removedDentistIds.length = 0;
+    const now = new Date().toISOString();
+    latest.settings.dentists = currentDentists.map(d => ({ ...d, updatedAt: d.updatedAt || now, createdAt: d.createdAt || now }));
     if (isAdmin) {
-      data.settings.clinicName = document.getElementById('clinicName').value;
+      latest.settings.clinicName = document.getElementById('clinicName').value.trim() || 'HS Corp';
     }
-    saveAll(data);
+    ensureDentistUsers(latest);
+    saveAll(latest);
     addLog('update', 'settings', null, 'Configurações da clínica atualizadas');
     toast.success('Configurações salvas!');
+    if (isAdmin) renderUsersList();
   };
 
   // ─── Forçar sincronização ───────────────────────────────────────────

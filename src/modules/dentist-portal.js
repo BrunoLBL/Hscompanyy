@@ -5,46 +5,43 @@ import { toast } from '../components/toast.js';
 
 let timerInterval = null;
 let lastAttendanceIds = [];
+let hasInitializedPortal = false;
 
 // Som de notificação (Sino/Chime agradável)
 function playNotification() {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const t = ctx.currentTime;
-    
-    // Acorde agradável (Ding!)
-    const freqs = [523.25, 659.25, 1046.50]; 
-    
+
+    const freqs = [523.25, 659.25, 1046.50];
     freqs.forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      
       osc.connect(gain);
       gain.connect(ctx.destination);
-      
       osc.type = 'sine';
       osc.frequency.value = freq;
-      
       gain.gain.setValueAtTime(0, t);
-      gain.gain.linearRampToValueAtTime(0.3 / freqs.length, t + 0.02); // Attack rápido
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 1.5 + (i * 0.2)); // Decay suave
-      
+      gain.gain.linearRampToValueAtTime(0.3 / freqs.length, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 1.5 + (i * 0.2));
       osc.start(t);
       osc.stop(t + 2);
     });
-  } catch(e) { console.warn('Áudio não suportado', e); }
+  } catch (e) { console.warn('Áudio não suportado', e); }
 }
 
 export function renderDentistPortal(container) {
   const data = getData();
   const dentists = data.settings?.dentists || [];
-  
+
   const loggedDentistName = sessionStorage.getItem('dentist_portal_user');
 
   // Limpa timer anterior se houver
   if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
 
   if (!loggedDentistName) {
+    hasInitializedPortal = false;
+    lastAttendanceIds = [];
     renderLogin(container, dentists);
   } else {
     renderPanel(container, loggedDentistName);
@@ -67,13 +64,13 @@ function renderLogin(container, dentists) {
           <label>Selecione seu perfil</label>
           <select id="portalDentistSelect" class="input">
             <option value="">Selecione...</option>
-            ${dentists.map(d => `<option value="${d.name}">${d.name}</option>`).join('')}
+            ${dentists.map(d => `<option value="${escapeHTML(d.name)}">${escapeHTML(d.name)}</option>`).join('')}
           </select>
         </div>
         
         <div class="form-group" style="text-align:left;margin-bottom:24px;">
           <label>Senha de Acesso</label>
-          <input type="password" id="portalPassword" class="input" placeholder="Digite a senha (123)" />
+          <input type="password" id="portalPassword" class="input" placeholder="Digite a senha" />
         </div>
         
         <button class="btn btn-primary" id="portalLoginBtn" style="width:100%;padding:12px;font-size:1rem;">Entrar no Portal</button>
@@ -86,39 +83,36 @@ function renderLogin(container, dentists) {
     const pwd = document.getElementById('portalPassword').value;
 
     if (!dentist) { toast.error('Selecione seu perfil.'); return; }
-    
-    // Verifica senha individual do usuário
-    const users = data.settings?.users || [];
+
+    // Lê dados frescos e valida senha tanto em texto puro (legado) quanto SHA-256
+    const users = getData().settings?.users || [];
     const user = users.find(u => u.name === dentist);
     const validPwd = user ? user.password : '123';
-    if (pwd !== validPwd) { toast.error('Senha incorreta.'); return; }
+    const isValid = await verifyPassword(validPwd, pwd);
+    if (!isValid) { toast.error('Senha incorreta.'); return; }
 
     sessionStorage.setItem('dentist_portal_user', dentist);
     toast.success(`Bem-vindo(a), ${dentist}!`);
     renderDentistPortal(container);
   };
+
+  document.getElementById('portalPassword').addEventListener('keyup', (e) => {
+    if (e.key === 'Enter') document.getElementById('portalLoginBtn').click();
+  });
 }
 
 function renderPanel(container, dentistName) {
-  // Ouve atualizações de dados apenas se estiver no portal
-  const onDataUpdated = () => {
-    if (window.location.hash.startsWith('#/portal')) {
-      renderDentistPortal(container); // Re-renderiza quando algo muda (ex: recepção adicionou atendimento)
-    } else {
-      window.removeEventListener('hscorp:data-updated', onDataUpdated);
-    }
-  };
-  window.addEventListener('hscorp:data-updated', onDataUpdated);
-
+  // Nota: router.js já escuta 'hscorp:data-updated' e re-executa renderDentistPortal — não duplicar listener aqui!
   const attendances = getAttendances().filter(a => a.dentist === dentistName);
 
-  // Verifica se há novos atendimentos para tocar o som e notificar
+  // Toca som e notifica sempre que chega um novo atendimento (inclusive o 1º do dia)
   const currentIds = attendances.map(a => a.id);
   const hasNew = currentIds.some(id => !lastAttendanceIds.includes(id));
-  if (hasNew && lastAttendanceIds.length > 0) {
+  if (hasInitializedPortal && hasNew) {
     playNotification();
     toast.info('Novo atendimento recebido!');
   }
+  hasInitializedPortal = true;
   lastAttendanceIds = currentIds;
 
   container.innerHTML = `
@@ -137,9 +131,9 @@ function renderPanel(container, dentistName) {
         <div style="display:flex;align-items:center;gap:16px;">
           <div style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:0.9rem;">
             <div style="width:32px;height:32px;background:var(--bg-lighter);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:0.8rem;">
-              ${dentistName.charAt(0)}
+              ${escapeHTML(dentistName.charAt(0))}
             </div>
-            <span class="portal-dentist-name" style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${dentistName}</span>
+            <span class="portal-dentist-name" style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHTML(dentistName)}</span>
           </div>
           <a href="#/estoque-dentista" class="btn btn-secondary btn-sm">${icon('package', 14)} Estoque</a>
           <button class="btn btn-secondary btn-sm" id="portalLogoutBtn">${icon('logOut', 14)} Sair</button>
@@ -167,9 +161,9 @@ function renderPanel(container, dentistName) {
               <div class="card" style="display:flex;flex-direction:column;border-left:4px solid var(--accent);box-shadow:0 4px 20px rgba(0,0,0,0.04);padding:20px;">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;">
                   <div>
-                    <h3 style="font-size:1.3rem;font-weight:700;margin-bottom:4px;">${a.patientName}</h3>
+                    <h3 style="font-size:1.3rem;font-weight:700;margin-bottom:4px;">${escapeHTML(a.patientName)}</h3>
                     <div style="color:var(--text-secondary);font-size:0.9rem;display:flex;align-items:center;gap:6px;">
-                      ${icon('fileText', 14)} ${a.procedure}
+                      ${icon('fileText', 14)} ${escapeHTML(a.procedure)}
                     </div>
                   </div>
                   <button class="btn btn-icon btn-secondary btn-sm open-prontuario" data-id="${a.patientId}" title="Abrir Prontuário">
@@ -204,49 +198,48 @@ function renderPanel(container, dentistName) {
 
   container.querySelectorAll('.open-prontuario').forEach(btn => {
     btn.onclick = (e) => {
-      // Navega para o prontuário reduzido do dentista (sem acesso ao sistema completo)
       window.location.hash = '#/prontuario-dentista/' + e.currentTarget.dataset.id;
     };
   });
 
   container.querySelectorAll('.finish-attendance-btn').forEach(btn => {
     btn.onclick = (e) => {
+      const button = e.currentTarget;
+      if (button.disabled) return;
       if (!confirm('Deseja realmente terminar este atendimento? Ele será finalizado no sistema inteiro.')) return;
-      
-      const id = e.currentTarget.dataset.id;
-      const attendance = attendances.find(a => a.id === id);
+
+      const id = button.dataset.id;
+      const attendance = getAttendances().find(a => a.id === id);
       if (!attendance) return;
 
-      // Calcula duração total em segundos
+      button.disabled = true;
       const start = new Date(attendance.createdAt).getTime();
       const end = Date.now();
-      const durationSeconds = Math.floor((end - start) / 1000);
+      const durationSeconds = Math.max(0, Math.floor((end - start) / 1000));
 
       if (completeAttendanceProcess(id, durationSeconds)) {
         toast.success('Atendimento concluído com sucesso!');
         renderDentistPortal(container);
+      } else {
+        button.disabled = false;
       }
     };
   });
 
-  // Inicia o loop de atualização dos timers
   function updateTimers() {
     container.querySelectorAll('.attendance-timer').forEach(el => {
       const start = new Date(el.dataset.start).getTime();
       const now = Date.now();
       const diffSecs = Math.max(0, Math.floor((now - start) / 1000));
-      
       const mins = Math.floor(diffSecs / 60);
       const secs = diffSecs % 60;
       el.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-      
-      // Muda cor se passar de 30 minutos
       if (mins >= 30) {
         el.style.color = 'var(--accent-danger)';
       }
     });
   }
-  
+
   updateTimers();
   timerInterval = setInterval(updateTimers, 1000);
 }

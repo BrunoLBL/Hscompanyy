@@ -1,6 +1,6 @@
 import { icon } from '../utils/icons.js';
 import { formatDate, formatDateTime, formatPhone, formatCPF, getInitials, getAge, escapeHTML, localDateTimeStr, compressImage } from '../utils/helpers.js';
-import { getPatient, getClinicalRecords, saveClinicalRecord, getPhotos, savePhoto, getOdontogram, saveOdontogram } from '../modules/store.js';
+import { getPatient, getClinicalRecords, saveClinicalRecord, getPhotos, savePhoto } from '../modules/store.js';
 import { navigate } from '../modules/router.js';
 import { toast } from '../components/toast.js';
 import { openModal, closeAllModals } from '../components/modal.js';
@@ -15,7 +15,6 @@ export function renderDentistPatientRecord(container, patientId) {
     return;
   }
 
-  const records = getClinicalRecords(patientId);
   const photos = getPhotos(patientId);
 
   container.innerHTML = `
@@ -51,7 +50,7 @@ export function renderDentistPatientRecord(container, patientId) {
           <button class="tab-btn ${currentTab==='dados'?'active':''}" data-tab="dados">Dados Pessoais</button>
           <button class="tab-btn ${currentTab==='historico'?'active':''}" data-tab="historico">Histórico Clínico</button>
           <button class="tab-btn ${currentTab==='odontograma'?'active':''}" data-tab="odontograma">Odontograma</button>
-          <button class="tab-btn ${currentTab==='fotos'?'active':''}" data-tab="fotos">Fotos (${photos.length})</button>
+          <button class="tab-btn ${currentTab==='fotos'?'active':''}" data-tab="fotos" id="dentistPhotosTabBtn">Fotos (${photos.length})</button>
         </div>
         <div id="dentistTabContent"></div>
       </div>
@@ -62,7 +61,11 @@ export function renderDentistPatientRecord(container, patientId) {
     navigate('/portal');
   };
 
-  // Tab switching
+  function updatePhotoCount() {
+    const btn = document.getElementById('dentistPhotosTabBtn');
+    if (btn) btn.textContent = `Fotos (${getPhotos(patientId).length})`;
+  }
+
   container.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       currentTab = btn.dataset.tab;
@@ -72,13 +75,16 @@ export function renderDentistPatientRecord(container, patientId) {
     });
   });
 
+  // Sempre lê dados frescos do store ao alternar entre abas
   function renderTab() {
     const tc = document.getElementById('dentistTabContent');
+    if (!tc) return;
+    updatePhotoCount();
     switch (currentTab) {
-      case 'dados': renderDados(tc, p); break;
-      case 'historico': renderHistorico(tc, patientId, records); break;
+      case 'dados': renderDados(tc, getPatient(patientId) || p); break;
+      case 'historico': renderHistorico(tc, patientId, getClinicalRecords(patientId)); break;
       case 'odontograma': renderOdontogramTab(tc, patientId); break;
-      case 'fotos': renderFotos(tc, patientId, photos); break;
+      case 'fotos': renderFotos(tc, patientId, getPhotos(patientId), updatePhotoCount); break;
     }
   }
   renderTab();
@@ -96,12 +102,13 @@ function renderDados(tc, p) {
 }
 
 function renderHistorico(tc, patientId, records) {
+  const sorted = [...records].sort((a,b)=>new Date(b.date || b.createdAt || 0)-new Date(a.date || a.createdAt || 0));
   tc.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:16px">
     <button class="btn btn-primary btn-sm" id="addRecordBtnDentist">${icon('plus',14)} Novo Registro</button>
   </div>
-  ${records.length === 0 ? '<div class="card"><div class="empty-state"><h3>Nenhum registro clínico</h3></div></div>' : `
+  ${sorted.length === 0 ? '<div class="card"><div class="empty-state"><h3>Nenhum registro clínico</h3></div></div>' : `
   <div class="card"><div class="timeline">
-    ${records.sort((a,b)=>new Date(b.date)-new Date(a.date)).map(r => `
+    ${sorted.map(r => `
       <div class="timeline-item">
         <div class="t-date">${formatDateTime(r.date)}</div>
         <div class="t-title">${escapeHTML(r.procedure)} ${r.tooth?'(Dente '+escapeHTML(r.tooth)+')':''}</div>
@@ -112,6 +119,7 @@ function renderHistorico(tc, patientId, records) {
 
   document.getElementById('addRecordBtnDentist')?.addEventListener('click', () => {
     const dentistName = sessionStorage.getItem('dentist_portal_user') || 'Dentista';
+    let isSubmitting = false;
     const modal = openModal({
       title: 'Novo Registro Clínico', content: `
         <div class="form-row">
@@ -123,14 +131,18 @@ function renderHistorico(tc, patientId, records) {
           <div class="form-group"><label>Data</label><input type="datetime-local" id="recDate" value="${localDateTimeStr()}"/></div>
         </div>
         <div class="form-group"><label>Observações</label><textarea id="recNotes" rows="3"></textarea></div>
-      `, footer: `<button class="btn btn-secondary" onclick="document.querySelector('.modal-backdrop')?.remove()">Cancelar</button>
+      `, footer: `<button class="btn btn-secondary" id="cancelRecDentistBtn">Cancelar</button>
         <button class="btn btn-primary" id="saveRecBtn">Salvar</button>`
     });
+    modal.querySelector('#cancelRecDentistBtn').onclick = () => modal.remove();
     modal.querySelector('#saveRecBtn').onclick = () => {
+      if (isSubmitting) return;
       const proc = modal.querySelector('#recProc').value.trim();
       if (!proc) { toast.error('Procedimento é obrigatório'); return; }
+      isSubmitting = true;
+      const dateInput = modal.querySelector('#recDate').value;
       saveClinicalRecord({ patientId, procedure: proc, tooth: modal.querySelector('#recTooth').value.trim(),
-        dentist: modal.querySelector('#recDentist').value, date: new Date(modal.querySelector('#recDate').value).toISOString(),
+        dentist: modal.querySelector('#recDentist').value, date: dateInput ? new Date(dateInput).toISOString() : new Date().toISOString(),
         notes: modal.querySelector('#recNotes').value.trim() });
       closeAllModals(); toast.success('Registro salvo!');
       renderHistorico(tc, patientId, getClinicalRecords(patientId));
@@ -142,7 +154,7 @@ function renderOdontogramTab(tc, patientId) {
   renderOdontogramModule(tc, patientId);
 }
 
-function renderFotos(tc, patientId, photos) {
+function renderFotos(tc, patientId, photos, onUpdate) {
   tc.innerHTML = `
     <div style="display:flex;justify-content:flex-end;margin-bottom:16px">
       <button class="btn btn-primary btn-sm" id="addPhotoBtnDentist">${icon('camera',14)} Adicionar Fotos</button>
@@ -167,7 +179,8 @@ function renderFotos(tc, patientId, photos) {
         const compressed = await compressImage(file, 1200, 0.78);
         savePhoto({ patientId, data: compressed, category: 'Clínica', name: file.name });
         toast.success('Foto adicionada!');
-        renderFotos(tc, patientId, getPhotos(patientId));
+        if (onUpdate) onUpdate();
+        renderFotos(tc, patientId, getPhotos(patientId), onUpdate);
       } catch {
         toast.error('Erro ao processar imagem');
       }

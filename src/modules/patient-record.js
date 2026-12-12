@@ -1,25 +1,19 @@
 import { icon } from '../utils/icons.js';
-import { formatCurrency, formatDate, formatDateTime, formatPhone, formatCPF, getInitials, getAge, escapeHTML, isNoShow, localDateTimeStr, compressImage } from '../utils/helpers.js';
-import { getPatient, getClinicalRecords, saveClinicalRecord, getPhotos, savePhoto, deletePhoto, getTreatments, saveTreatment, getAppointments, getTransactions, getOdontogram, saveOdontogram, getDocuments, saveDocument, deleteDocument, getData } from '../modules/store.js';
-import { navigate } from '../modules/router.js';
+import { formatCurrency, formatDate, formatDateTime, formatPhone, formatCPF, getInitials, getAge, escapeHTML, isNoShow, localDateTimeStr, toLocalDateKey, compressImage } from '../utils/helpers.js';
+import { getPatient, getClinicalRecords, saveClinicalRecord, getPhotos, savePhoto, getTreatments, saveTreatment, getAppointments, getTransactions, getDocuments, saveDocument, deleteDocument, getData } from '../modules/store.js';
 import { openModal, closeAllModals } from '../components/modal.js';
 import { toast } from '../components/toast.js';
 import { openPatientForm } from './patients.js';
 import { renderOdontogramModule } from '../components/odontogram.js';
 
 let currentTab = 'dados';
+const MAX_PDF_BYTES = 2 * 1024 * 1024; // 2 MB para proteger a cota do localStorage
 
 export function renderPatientRecord(container, patientId) {
   const p = getPatient(patientId);
   if (!p) { container.innerHTML = '<div class="empty-state"><h3>Paciente não encontrado</h3></div>'; return; }
 
-  const records = getClinicalRecords(patientId);
   const photos = getPhotos(patientId);
-  const treatments = getTreatments(patientId);
-  const appointments = getAppointments().filter(a => a.patientId === patientId);
-  const transactions = getTransactions().filter(t => t.patientId === patientId);
-  const totalPaid = transactions.filter(t => t.type === 'income' && t.status === 'paid').reduce((s, t) => s + (Number(t.amount)||0), 0);
-  const totalPending = transactions.filter(t => t.type === 'income' && t.status === 'pending').reduce((s, t) => s + (Number(t.amount)||0), 0);
   const documents = getDocuments(patientId);
 
   container.innerHTML = `
@@ -52,8 +46,8 @@ export function renderPatientRecord(container, patientId) {
       <button class="tab-btn ${currentTab==='dados'?'active':''}" data-tab="dados">Dados Pessoais</button>
       <button class="tab-btn ${currentTab==='historico'?'active':''}" data-tab="historico">Histórico Clínico</button>
       <button class="tab-btn ${currentTab==='odontograma'?'active':''}" data-tab="odontograma">Odontograma</button>
-      <button class="tab-btn ${currentTab==='fotos'?'active':''}" data-tab="fotos">Fotos (${photos.length})</button>
-      <button class="tab-btn ${currentTab==='documentos'?'active':''}" data-tab="documentos">Documentos (${documents.length})</button>
+      <button class="tab-btn ${currentTab==='fotos'?'active':''}" data-tab="fotos" id="tabPhotosBtn">Fotos (${photos.length})</button>
+      <button class="tab-btn ${currentTab==='documentos'?'active':''}" data-tab="documentos" id="tabDocsBtn">Documentos (${documents.length})</button>
       <button class="tab-btn ${currentTab==='tratamentos'?'active':''}" data-tab="tratamentos">Tratamentos</button>
       <button class="tab-btn ${currentTab==='financeiro'?'active':''}" data-tab="financeiro">Financeiro</button>
       <button class="tab-btn ${currentTab==='agendamentos'?'active':''}" data-tab="agendamentos">Agendamentos</button>
@@ -61,7 +55,14 @@ export function renderPatientRecord(container, patientId) {
     <div id="tabContent"></div>
   `;
 
-  document.getElementById('editPatientBtn').onclick = () => { openPatientForm(p); };
+  document.getElementById('editPatientBtn').onclick = () => { openPatientForm(getPatient(patientId) || p); };
+
+  function updateTabCounts() {
+    const phBtn = document.getElementById('tabPhotosBtn');
+    const docBtn = document.getElementById('tabDocsBtn');
+    if (phBtn) phBtn.textContent = `Fotos (${getPhotos(patientId).length})`;
+    if (docBtn) docBtn.textContent = `Documentos (${getDocuments(patientId).length})`;
+  }
 
   // Tab switching
   container.querySelectorAll('.tab-btn').forEach(btn => {
@@ -73,17 +74,28 @@ export function renderPatientRecord(container, patientId) {
     });
   });
 
+  // SEMPRE lê dados frescos do store ao trocar de aba (evita dados recém-salvos sumirem ao alternar abas!)
   function renderTab() {
     const tc = document.getElementById('tabContent');
+    if (!tc) return;
+    const latestPatient = getPatient(patientId) || p;
+    updateTabCounts();
+
     switch (currentTab) {
-      case 'dados': renderDados(tc, p); break;
-      case 'historico': renderHistorico(tc, patientId, records); break;
+      case 'dados': renderDados(tc, latestPatient); break;
+      case 'historico': renderHistorico(tc, patientId, getClinicalRecords(patientId)); break;
       case 'odontograma': renderOdontogramTab(tc, patientId); break;
-      case 'fotos': renderFotos(tc, patientId, photos); break;
-      case 'documentos': renderDocumentos(tc, patientId, documents); break;
-      case 'tratamentos': renderTratamentos(tc, patientId, treatments); break;
-      case 'financeiro': renderFinanceiro(tc, transactions, totalPaid, totalPending); break;
-      case 'agendamentos': renderAgendamentos(tc, appointments); break;
+      case 'fotos': renderFotos(tc, patientId, getPhotos(patientId), updateTabCounts); break;
+      case 'documentos': renderDocumentos(tc, patientId, getDocuments(patientId), updateTabCounts); break;
+      case 'tratamentos': renderTratamentos(tc, patientId, getTreatments(patientId)); break;
+      case 'financeiro': {
+        const transactions = getTransactions().filter(t => t.patientId === patientId);
+        const totalPaid = transactions.filter(t => t.type === 'income' && t.status === 'paid').reduce((s, t) => s + (Number(t.amount)||0), 0);
+        const totalPending = transactions.filter(t => t.type === 'income' && t.status === 'pending').reduce((s, t) => s + (Number(t.amount)||0), 0);
+        renderFinanceiro(tc, transactions, totalPaid, totalPending);
+        break;
+      }
+      case 'agendamentos': renderAgendamentos(tc, getAppointments().filter(a => a.patientId === patientId)); break;
     }
   }
   renderTab();
@@ -103,12 +115,13 @@ function renderDados(tc, p) {
 }
 
 function renderHistorico(tc, patientId, records) {
+  const sorted = [...records].sort((a,b)=>new Date(b.date || b.createdAt || 0)-new Date(a.date || a.createdAt || 0));
   tc.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:16px">
     <button class="btn btn-primary btn-sm" id="addRecordBtn">${icon('plus',14)} Novo Registro</button>
   </div>
-  ${records.length === 0 ? '<div class="card"><div class="empty-state"><h3>Nenhum registro clínico</h3></div></div>' : `
+  ${sorted.length === 0 ? '<div class="card"><div class="empty-state"><h3>Nenhum registro clínico</h3></div></div>' : `
   <div class="card"><div class="timeline">
-    ${records.sort((a,b)=>new Date(b.date)-new Date(a.date)).map(r => `
+    ${sorted.map(r => `
       <div class="timeline-item">
         <div class="t-date">${formatDateTime(r.date)}</div>
         <div class="t-title">${escapeHTML(r.procedure)} ${r.tooth?'(Dente '+escapeHTML(r.tooth)+')':''}</div>
@@ -118,6 +131,7 @@ function renderHistorico(tc, patientId, records) {
   </div></div>`}`;
 
   document.getElementById('addRecordBtn')?.addEventListener('click', () => {
+    let isSubmitting = false;
     const modal = openModal({
       title: 'Novo Registro Clínico', content: `
         <div class="form-row">
@@ -132,14 +146,18 @@ function renderHistorico(tc, patientId, records) {
           <div class="form-group"><label>Data</label><input type="datetime-local" id="recDate" value="${localDateTimeStr()}"/></div>
         </div>
         <div class="form-group"><label>Observações</label><textarea id="recNotes" rows="3"></textarea></div>
-      `, footer: `<button class="btn btn-secondary" onclick="document.querySelector('.modal-backdrop')?.remove()">Cancelar</button>
+      `, footer: `<button class="btn btn-secondary" id="cancelRecBtn">Cancelar</button>
         <button class="btn btn-primary" id="saveRecBtn">Salvar</button>`
     });
+    modal.querySelector('#cancelRecBtn').onclick = () => modal.remove();
     modal.querySelector('#saveRecBtn').onclick = () => {
+      if (isSubmitting) return;
       const proc = modal.querySelector('#recProc').value.trim();
       if (!proc) { toast.error('Procedimento é obrigatório'); return; }
+      isSubmitting = true;
+      const dateInput = modal.querySelector('#recDate').value;
       saveClinicalRecord({ patientId, procedure: proc, tooth: modal.querySelector('#recTooth').value.trim(),
-        dentist: modal.querySelector('#recDentist').value, date: new Date(modal.querySelector('#recDate').value).toISOString(),
+        dentist: modal.querySelector('#recDentist').value, date: dateInput ? new Date(dateInput).toISOString() : new Date().toISOString(),
         notes: modal.querySelector('#recNotes').value.trim() });
       closeAllModals(); toast.success('Registro salvo!');
       renderHistorico(tc, patientId, getClinicalRecords(patientId));
@@ -151,7 +169,7 @@ function renderOdontogramTab(tc, patientId) {
   renderOdontogramModule(tc, patientId);
 }
 
-function renderFotos(tc, patientId, photos) {
+function renderFotos(tc, patientId, photos, onUpdate) {
   tc.innerHTML = `
     <div style="display:flex;justify-content:flex-end;margin-bottom:16px">
       <button class="btn btn-primary btn-sm" id="addPhotoBtn">${icon('camera',14)} Adicionar Fotos</button>
@@ -176,7 +194,8 @@ function renderFotos(tc, patientId, photos) {
         const compressed = await compressImage(file, 1200, 0.78);
         savePhoto({ patientId, data: compressed, category: 'Clínica', name: file.name });
         toast.success('Foto adicionada!');
-        renderFotos(tc, patientId, getPhotos(patientId));
+        if (onUpdate) onUpdate();
+        renderFotos(tc, patientId, getPhotos(patientId), onUpdate);
       } catch {
         toast.error('Erro ao processar imagem');
       }
@@ -198,7 +217,7 @@ function renderTratamentos(tc, patientId, treatments) {
             <div style="font-size:.8rem;color:var(--text-secondary)">${escapeHTML(t.dentist)} · Início: ${formatDate(t.startDate)}</div>
             <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
               <div style="flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden">
-                <div style="height:100%;width:${(t.completedSessions/Math.max(1,t.totalSessions))*100}%;background:var(--primary);border-radius:3px;transition:width .3s"></div>
+                <div style="height:100%;width:${Math.min(100, (t.completedSessions/Math.max(1,t.totalSessions))*100)}%;background:var(--primary);border-radius:3px;transition:width .3s"></div>
               </div>
               <span style="font-size:.75rem;font-weight:600;color:var(--text-secondary)">${t.completedSessions}/${t.totalSessions}</span>
             </div>
@@ -215,21 +234,27 @@ function renderTratamentos(tc, patientId, treatments) {
     </div>`}`;
 
   document.getElementById('addTreatBtn')?.addEventListener('click', () => {
+    let isSubmitting = false;
     const modal = openModal({ title: 'Novo Tratamento', content: `
-      <div class="form-group"><label>Procedimento</label><input type="text" id="trProc"/></div>
+      <div class="form-group"><label>Procedimento *</label><input type="text" id="trProc"/></div>
       <div class="form-row">
         <div class="form-group"><label>Total de Sessões</label><input type="number" id="trSess" value="1" min="1"/></div>
-        <div class="form-group"><label>Valor Total (R$)</label><input type="number" id="trValue" step="0.01"/></div>
+        <div class="form-group"><label>Valor Total (R$)</label><input type="number" id="trValue" step="0.01" min="0"/></div>
       </div>
       <div class="form-group"><label>Dentista</label>
         <select id="trDentist">
           ${(getData().settings?.dentists || []).length === 0 ? '<option value="Recepção">Recepção</option>' : (getData().settings?.dentists || []).map(d => `<option value="${escapeHTML(d.name)}">${escapeHTML(d.name)}</option>`).join('')}
         </select></div>
-    `, footer: `<button class="btn btn-secondary" onclick="document.querySelector('.modal-backdrop')?.remove()">Cancelar</button>
+    `, footer: `<button class="btn btn-secondary" id="cancelTrBtn">Cancelar</button>
       <button class="btn btn-primary" id="saveTrBtn">Salvar</button>` });
+    modal.querySelector('#cancelTrBtn').onclick = () => modal.remove();
     modal.querySelector('#saveTrBtn').onclick = () => {
-      saveTreatment({ patientId, procedure: modal.querySelector('#trProc').value, totalSessions: Math.max(1, +modal.querySelector('#trSess').value || 1),
-        completedSessions: 0, value: +modal.querySelector('#trValue').value, paid: 0, dentist: modal.querySelector('#trDentist').value,
+      if (isSubmitting) return;
+      const proc = modal.querySelector('#trProc').value.trim();
+      if (!proc) { toast.error('Informe o procedimento'); return; }
+      isSubmitting = true;
+      saveTreatment({ patientId, procedure: proc, totalSessions: Math.max(1, +modal.querySelector('#trSess').value || 1),
+        completedSessions: 0, value: Math.max(0, Number(modal.querySelector('#trValue').value) || 0), paid: 0, dentist: modal.querySelector('#trDentist').value,
         status: 'in_progress', startDate: new Date().toISOString() });
       closeAllModals(); toast.success('Tratamento criado!');
       renderTratamentos(tc, patientId, getTreatments(patientId));
@@ -238,6 +263,13 @@ function renderTratamentos(tc, patientId, treatments) {
 }
 
 function renderFinanceiro(tc, transactions, totalPaid, totalPending) {
+  const sorted = [...transactions].sort((a, b) => {
+    const da = toLocalDateKey(a.date);
+    const db = toLocalDateKey(b.date);
+    if (da !== db) return db.localeCompare(da);
+    return (new Date(b.createdAt || b.updatedAt || 0).getTime() || 0) - (new Date(a.createdAt || a.updatedAt || 0).getTime() || 0);
+  });
+
   tc.innerHTML = `
     <div class="financial-summary">
       <div class="card fin-card income"><h3>${formatCurrency(totalPaid)}</h3><span>Total Pago</span></div>
@@ -245,12 +277,12 @@ function renderFinanceiro(tc, transactions, totalPaid, totalPending) {
       <div class="card fin-card balance"><h3>${formatCurrency(totalPaid + totalPending)}</h3><span>Total Geral</span></div>
     </div>
     <div class="card">
-      ${transactions.length === 0 ? '<div class="empty-state"><h3>Nenhuma transação</h3></div>' : `
+      ${sorted.length === 0 ? '<div class="empty-state"><h3>Nenhuma transação</h3></div>' : `
       <table class="data-table"><thead><tr><th>Data</th><th>Descrição</th><th>Valor</th><th>Método</th><th>Status</th></tr></thead>
-      <tbody>${transactions.sort((a,b)=>new Date(b.date)-new Date(a.date)).map(t => `
+      <tbody>${sorted.map(t => `
         <tr><td>${formatDate(t.date)}</td><td>${escapeHTML(t.description)}</td>
         <td style="font-weight:600;color:${t.type==='income'?'var(--accent)':'var(--accent-danger)'}">${t.type==='income'?'+':'−'} ${formatCurrency(t.amount)}</td>
-        <td>${t.method||'-'}</td><td><span class="status-badge status-${t.status==='paid'?'completed':'pending'}">${t.status==='paid'?'Pago':'Pendente'}</span></td></tr>
+        <td>${escapeHTML(t.method||'-')}</td><td><span class="status-badge status-${t.status==='paid'?'completed':'pending'}">${t.status==='paid'?'Pago':'Pendente'}</span></td></tr>
       `).join('')}</tbody></table>`}
     </div>`;
 }
@@ -260,6 +292,7 @@ function renderAgendamentos(tc, appointments) {
   const totalAppts = appointments.length;
   const completedAppts = appointments.filter(a => a.status === 'completed').length;
   const faltasAppts = appointments.filter(a => isNoShow(a, now)).length;
+  const sorted = [...appointments].sort((a,b) => toLocalDateKey(b.date).localeCompare(toLocalDateKey(a.date)) || (b.time||'').localeCompare(a.time||''));
 
   tc.innerHTML = `
     <!-- Mini Dashboard -->
@@ -295,16 +328,16 @@ function renderAgendamentos(tc, appointments) {
 
     <!-- Tabela de Agendamentos -->
     <div class="card">
-    ${appointments.length === 0 ? '<div class="empty-state"><h3>Nenhum agendamento</h3></div>' : `
+    ${sorted.length === 0 ? '<div class="empty-state"><h3>Nenhum agendamento</h3></div>' : `
     <table class="data-table"><thead><tr><th>Data</th><th>Hora</th><th>Procedimento</th><th>Dentista</th><th>Status</th></tr></thead>
-    <tbody>${appointments.sort((a,b)=>new Date(b.date)-new Date(a.date)).map(a => {
+    <tbody>${sorted.map(a => {
       const noShow = isNoShow(a, now);
-      const statusLabel = noShow ? 'Faltou' : a.status==='confirmed'?'Confirmado':a.status==='completed'?'Conclu\u00eddo':a.status==='cancelled'?'Cancelado':'Pendente';
+      const statusLabel = noShow ? 'Faltou' : a.status==='confirmed'?'Confirmado':a.status==='completed'?'Concluído':a.status==='cancelled'?'Cancelado':'Pendente';
       const statusClass = noShow ? 'cancelled' : a.status;
       return `
       <tr>
         <td>${formatDate(a.date)}</td>
-        <td>${a.time}</td>
+        <td>${escapeHTML(a.time||'')}</td>
         <td>${escapeHTML(a.procedure)}</td>
         <td>${escapeHTML(a.dentist)}</td>
         <td><span class="status-badge status-${statusClass}">${statusLabel}</span></td>
@@ -313,10 +346,9 @@ function renderAgendamentos(tc, appointments) {
   </div>`;
 }
 
-function renderDocumentos(tc, patientId, documents) {
+function renderDocumentos(tc, patientId, documents, onUpdate) {
   const docTypes = ['RG', 'CPF', 'Contrato', 'Receita', 'Atestado', 'Laudo', 'Radiografia', 'Termo de Consentimento', 'Outro'];
-  
-  // Agrupa documentos por tipo
+
   const grouped = {};
   documents.forEach(doc => {
     const type = doc.type || 'Outro';
@@ -341,7 +373,7 @@ function renderDocumentos(tc, patientId, documents) {
         ${Object.entries(grouped).map(([type, docs]) => `
           <div class="card">
             <h4 style="font-weight:600;margin-bottom:16px;display:flex;align-items:center;gap:8px;color:var(--primary);">
-              ${icon('fileText', 16)} ${type}
+              ${icon('fileText', 16)} ${escapeHTML(type)}
               <span style="font-size:.75rem;background:var(--primary-bg);padding:2px 8px;border-radius:10px;font-weight:500;">${docs.length}</span>
             </h4>
             <div class="doc-grid">
@@ -377,8 +409,8 @@ function renderDocumentos(tc, patientId, documents) {
     `}
   `;
 
-  // Adicionar documento
   document.getElementById('addDocBtn')?.addEventListener('click', () => {
+    let isSubmitting = false;
     const modal = openModal({
       title: 'Adicionar Documento',
       content: `
@@ -389,64 +421,89 @@ function renderDocumentos(tc, patientId, documents) {
           </select>
         </div>
         <div class="form-group">
-          <label>Arquivo (PDF ou Imagem)</label>
+          <label>Arquivo (PDF até 2MB ou Imagem)</label>
           <input type="file" id="docFileModal" accept="image/*,.pdf" class="input" />
         </div>
       `,
-      footer: `<button class="btn btn-secondary" onclick="document.querySelector('.modal-backdrop')?.remove()">Cancelar</button>
+      footer: `<button class="btn btn-secondary" id="cancelDocBtn">Cancelar</button>
         <button class="btn btn-primary" id="saveDocBtn">Salvar</button>`
     });
 
-    modal.querySelector('#saveDocBtn').onclick = () => {
+    modal.querySelector('#cancelDocBtn').onclick = () => modal.remove();
+
+    modal.querySelector('#saveDocBtn').onclick = async () => {
+      if (isSubmitting) return;
       const file = modal.querySelector('#docFileModal').files[0];
       const docType = modal.querySelector('#docType').value;
       if (!file) { toast.error('Selecione um arquivo'); return; }
 
-      const reader = new FileReader();
-      reader.onload = (ev) => {
+      if (file.type === 'application/pdf' && file.size > MAX_PDF_BYTES) {
+        toast.error('PDF muito grande (máximo 2MB para não exceder o armazenamento local).');
+        return;
+      }
+
+      isSubmitting = true;
+      try {
+        let dataUrl;
+        let mimeType = file.type;
+        if (file.type && file.type.startsWith('image/')) {
+          // Comprime imagens de documentos para evitar estourar a cota do localStorage (~5MB)
+          dataUrl = await compressImage(file, 1400, 0.78);
+          mimeType = 'image/jpeg';
+        } else {
+          dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (ev) => resolve(ev.target.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+        }
+
         saveDocument({
           patientId,
           type: docType,
           name: file.name,
-          data: ev.target.result,
-          mimeType: file.type
+          data: dataUrl,
+          mimeType
         });
         closeAllModals();
         toast.success('Documento adicionado!');
-        renderDocumentos(tc, patientId, getDocuments(patientId));
-      };
-      reader.readAsDataURL(file);
+        if (onUpdate) onUpdate();
+        renderDocumentos(tc, patientId, getDocuments(patientId), onUpdate);
+      } catch {
+        isSubmitting = false;
+        toast.error('Erro ao processar o documento.');
+      }
     };
   });
 
-  // Visualizar documento
   tc.querySelectorAll('.doc-view-btn, [data-view]').forEach(el => {
     el.onclick = (e) => {
       const docId = e.currentTarget.dataset.id || e.currentTarget.dataset.view;
-      const doc = documents.find(d => d.id === docId);
+      const doc = getDocuments(patientId).find(d => d.id === docId);
       if (!doc) return;
-      
+
       if (doc.mimeType === 'application/pdf') {
         const win = window.open();
-        win.document.write(`<iframe src="${doc.data}" style="width:100%;height:100%;border:none;" frameborder="0"></iframe>`);
+        if (win) win.document.write(`<iframe src="${doc.data}" style="width:100%;height:100%;border:none;" frameborder="0"></iframe>`);
       } else {
         openModal({
-          title: doc.name,
+          title: escapeHTML(doc.name),
           size: 'lg',
           content: `<div style="text-align:center;"><img src="${doc.data}" style="max-width:100%;max-height:70vh;border-radius:8px;"/></div>`,
-          footer: `<button class="btn btn-secondary" onclick="document.querySelector('.modal-backdrop')?.remove()">Fechar</button>`
+          footer: `<button class="btn btn-secondary" onclick="this.closest('.modal-backdrop')?.remove()">Fechar</button>`
         });
       }
     };
   });
 
-  // Excluir documento
   tc.querySelectorAll('.doc-del-btn').forEach(btn => {
     btn.onclick = () => {
       if (confirm('Excluir este documento?')) {
         deleteDocument(btn.dataset.id);
         toast.success('Documento excluído!');
-        renderDocumentos(tc, patientId, getDocuments(patientId));
+        if (onUpdate) onUpdate();
+        renderDocumentos(tc, patientId, getDocuments(patientId), onUpdate);
       }
     };
   });

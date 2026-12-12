@@ -1,15 +1,19 @@
 import { icon } from '../utils/icons.js';
-import { getPatients, getLoggedUser, logoutUser, addLog, getInventoryNotifications } from '../modules/store.js';
+import { getPatients, getLoggedUser, logoutUser, addLog, getInventoryNotifications, flushSync } from '../modules/store.js';
 import { navigate } from '../modules/router.js';
-import { debounce } from '../utils/helpers.js';
+import { debounce, escapeHTML } from '../utils/helpers.js';
+import { toast } from './toast.js';
+
+let _docClickHandler = null;
 
 export function renderHeader() {
   const header = document.getElementById('top-header');
+  if (!header) return;
   const loggedUser = getLoggedUser();
   const userName = loggedUser?.name || 'Usuário';
   const userRole = loggedUser?.role === 'admin' ? 'Administrador' : loggedUser?.role === 'recepcao' ? 'Recepção' : 'Dentista';
   const currentAvatar = userName.substring(0, 1).toUpperCase();
-  
+
   // Conta notificações de estoque pendentes
   const pendingNotifs = getInventoryNotifications().filter(n => n.status === 'pending').length;
 
@@ -28,17 +32,17 @@ export function renderHeader() {
         ${pendingNotifs > 0 ? `<span class="notif-dot">${pendingNotifs}</span>` : ''}
       </button>
       <div class="header-user" style="position:relative;">
-        <div class="header-user-avatar">${currentAvatar}</div>
+        <div class="header-user-avatar">${escapeHTML(currentAvatar)}</div>
         <div class="header-user-info">
-          <span class="header-user-name" id="current-user-name">${userName}</span>
-          <span class="header-user-role">${userRole}</span>
+          <span class="header-user-name" id="current-user-name">${escapeHTML(userName)}</span>
+          <span class="header-user-role">${escapeHTML(userRole)}</span>
         </div>
         
         <div class="profile-dropdown" id="profileDropdown">
           <div class="profile-dropdown-current">
-            <div class="profile-avatar-large">${currentAvatar}</div>
-            <h3>${userName}</h3>
-            <p>${userRole}</p>
+            <div class="profile-avatar-large">${escapeHTML(currentAvatar)}</div>
+            <h3>${escapeHTML(userName)}</h3>
+            <p>${escapeHTML(userRole)}</p>
           </div>
           <div class="profile-dropdown-list">
             <div class="profile-switch-item" id="logoutBtn">
@@ -53,22 +57,35 @@ export function renderHeader() {
     </div>
   `;
 
+  // Botão de notificações (leva para o estoque quando há notificações dos dentistas)
+  const notifBtn = document.getElementById('notifBtn');
+  if (notifBtn) {
+    notifBtn.addEventListener('click', () => {
+      const count = getInventoryNotifications().filter(n => n.status === 'pending').length;
+      if (count > 0) {
+        navigate('/estoque');
+      } else {
+        toast.info('Nenhuma notificação pendente no momento.');
+      }
+    });
+  }
+
   // Search
   const searchInput = document.getElementById('globalSearch');
   const searchResults = document.getElementById('searchResults');
-  
+
   searchInput.addEventListener('input', debounce((e) => {
     const q = e.target.value.toLowerCase().trim();
     if (q.length < 2) { searchResults.classList.remove('visible'); return; }
-    const patients = getPatients().filter(p => p.name.toLowerCase().includes(q) || (p.cpf && p.cpf.includes(q)));
+    const patients = getPatients().filter(p => (p.name && p.name.toLowerCase().includes(q)) || (p.cpf && p.cpf.includes(q)));
     if (patients.length === 0) {
       searchResults.innerHTML = '<div class="search-result-item" style="color:var(--text-muted)">Nenhum resultado encontrado</div>';
     } else {
       searchResults.innerHTML = patients.slice(0, 8).map(p => `
         <div class="search-result-item" data-id="${p.id}">
-          <div class="patient-avatar" style="width:32px;height:32px;font-size:.7rem">${p.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</div>
-          <div><div style="font-weight:600;font-size:.82rem">${p.name}</div>
-          <div style="font-size:.7rem;color:var(--text-muted)">${p.phone||''}</div></div>
+          <div class="patient-avatar" style="width:32px;height:32px;font-size:.7rem">${escapeHTML((p.name || '?').split(' ').filter(Boolean).map(w=>w[0]).slice(0,2).join(''))}</div>
+          <div><div style="font-weight:600;font-size:.82rem">${escapeHTML(p.name)}</div>
+          <div style="font-size:.7rem;color:var(--text-muted)">${escapeHTML(p.phone||'')}</div></div>
         </div>
       `).join('');
     }
@@ -84,10 +101,6 @@ export function renderHeader() {
     }
   });
 
-  document.addEventListener('click', e => {
-    if (!e.target.closest('.header-search')) searchResults.classList.remove('visible');
-  });
-
   // Mobile menu with backdrop overlay
   const menuBtn = document.getElementById('mobileMenuBtn');
   const sidebar = document.getElementById('sidebar');
@@ -101,7 +114,6 @@ export function renderHeader() {
   menuBtn.addEventListener('click', () => {
     const isOpen = sidebar.classList.toggle('open');
     if (isOpen) {
-      // Create backdrop
       let bd = document.querySelector('.sidebar-backdrop');
       if (!bd) {
         bd = document.createElement('div');
@@ -114,32 +126,43 @@ export function renderHeader() {
     }
   });
 
-  // Close sidebar when clicking a nav item (mobile UX)
-  sidebar.addEventListener('click', (e) => {
-    if (e.target.closest('.nav-item') && window.innerWidth <= 768) {
-      closeSidebar();
-    }
-  });
+  if (sidebar && !sidebar.dataset.mobileClickBound) {
+    sidebar.dataset.mobileClickBound = '1';
+    sidebar.addEventListener('click', (e) => {
+      if (e.target.closest('.nav-item') && window.innerWidth <= 768) {
+        closeSidebar();
+      }
+    });
+  }
 
   // Profile dropdown toggle
   const headerUser = header.querySelector('.header-user');
   const dropdown = document.getElementById('profileDropdown');
-  
+
   headerUser.addEventListener('click', (e) => {
     e.stopPropagation();
     dropdown.classList.toggle('open');
   });
 
-  document.addEventListener('click', (e) => {
+  // Listener global único (sem vazamento se renderHeader for chamado novamente)
+  if (_docClickHandler) {
+    document.removeEventListener('click', _docClickHandler);
+  }
+  _docClickHandler = (e) => {
+    if (!e.target.closest('.header-search')) searchResults.classList.remove('visible');
     if (!headerUser.contains(e.target) && dropdown.classList.contains('open')) {
       dropdown.classList.remove('open');
     }
-  });
+  };
+  document.addEventListener('click', _docClickHandler);
 
-  // Logout
-  document.getElementById('logoutBtn').addEventListener('click', (e) => {
+  // Logout: aguarda flushSync antes do reload para não perder lançamentos recentes!
+  document.getElementById('logoutBtn').addEventListener('click', async (e) => {
     e.stopPropagation();
     addLog('logout', 'user', loggedUser?.id, `${userName} saiu do sistema`);
+    try {
+      await flushSync();
+    } catch { /* prossegue com logout mesmo offline */ }
     logoutUser();
     window.location.hash = '#/';
     window.location.reload();

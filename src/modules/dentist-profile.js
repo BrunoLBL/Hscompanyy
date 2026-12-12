@@ -4,8 +4,13 @@ import { formatCurrency, formatDate, escapeHTML } from '../utils/helpers.js';
 import { paginate, renderPagination, bindPagination } from '../components/pagination.js';
 
 let profilePage = 1;
+let lastDentistId = null;
 
 export function renderDentistProfile(container, id) {
+  if (lastDentistId !== id) {
+    lastDentistId = id;
+    profilePage = 1;
+  }
   const data = getData();
   const dentist = (data.settings?.dentists || []).find(d => d.id === id);
   
