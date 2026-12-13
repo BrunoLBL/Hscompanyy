@@ -41,7 +41,7 @@ display:flex;align-items:center;justify-content:space-between;padding:0 28px;fle
 .header-search input{width:320px;padding:10px 16px 10px 42px;border:1px solid var(--border);border-radius:var(--radius);
 font-size:.85rem;background:var(--bg);transition:var(--transition);font-family:var(--font)}
 .header-search input:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-bg)}
-.header-search svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--text-muted);width:18px;height:18px}
+.header-search > svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--text-muted);width:18px;height:18px;pointer-events:none}
 .header-right{display:flex;align-items:center;gap:8px}
 .header-btn{width:40px;height:40px;border-radius:var(--radius-sm);border:none;background:transparent;cursor:pointer;
 display:flex;align-items:center;justify-content:center;color:var(--text-secondary);transition:var(--transition);position:relative}
@@ -75,7 +75,8 @@ font-size:.85rem;cursor:pointer;transition:var(--transition);display:inline-flex
 .kpi-card{padding:22px;display:flex;align-items:flex-start;gap:16px}
 .kpi-icon{width:48px;height:48px;border-radius:var(--radius);display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .kpi-icon svg{width:24px;height:24px}
-.kpi-info h3{font-size:1.6rem;font-weight:800;margin-bottom:2px}
+.kpi-info{min-width:0;flex:1}
+.kpi-info h3{font-size:clamp(1.15rem,1.4vw,1.5rem);font-weight:800;margin-bottom:2px;white-space:nowrap;letter-spacing:-.02em}
 .kpi-info span{font-size:.78rem;color:var(--text-secondary)}
 .kpi-info .kpi-trend{font-size:.75rem;font-weight:600;margin-top:6px;display:flex;align-items:center;gap:4px}
 .kpi-trend.up{color:var(--accent)}.kpi-trend.down{color:var(--accent-danger)}
@@ -197,6 +198,7 @@ animation:shimmer 1.5s infinite;border-radius:var(--radius-sm)}
 .filter-group{display:flex;align-items:center;gap:10px}
 .filter-group select,.filter-group input{padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);
 font-family:var(--font);font-size:.82rem;background:var(--bg-card)}
+.filter-group .header-search input{padding:8px 12px 8px 38px}
 .action-cell{display:flex;gap:6px}
 .action-cell button{width:32px;height:32px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-card);
 cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);transition:var(--transition)}
@@ -273,7 +275,7 @@ cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(
 /* ─ Header ─ */
 #top-header{height:56px;padding:0 12px}
 .header-search input{width:160px;padding:8px 12px 8px 36px;font-size:.8rem}
-.header-search svg{left:10px}
+.header-search > svg{left:10px}
 .header-user-info{display:none}
 .header-user{padding:6px;margin-left:4px}
 
@@ -2083,6 +2085,327 @@ cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(
 
 @media (max-width: 1024px) {
   .odonto-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   MELHORIAS P0/P1: FINANCEIRO CAIXA REAL, ANAMNESE, ORÇAMENTOS, TRATAMENTOS
+   (Seguindo Cinematic Motion Rules: Expo Out / GPU-only transform & opacity)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+@keyframes cinematicFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Grid de 4 KPIs Financeiros (Realizado vs A Receber) */
+.fin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.fin-kpi-grid > .card {
+  animation: cinematicFadeUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.fin-kpi-grid > .card:nth-child(2) { animation-delay: 0.06s; }
+.fin-kpi-grid > .card:nth-child(3) { animation-delay: 0.12s; }
+.fin-kpi-grid > .card:nth-child(4) { animation-delay: 0.18s; }
+
+.fin-card.pending-inc {
+  border-top: 3px solid var(--accent-warn, #F5A623);
+}
+.fin-card.pending-inc h3 {
+  color: var(--accent-warn, #D97706);
+}
+.fin-card-sub {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+/* Painel de Fechamento por Forma de Pagamento */
+.fin-method-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.fin-method-pill {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1.5px solid var(--border);
+  cursor: pointer;
+  transition: transform 0.8s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: cinematicFadeUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.fin-method-pill:nth-child(2) { animation-delay: 0.05s; }
+.fin-method-pill:nth-child(3) { animation-delay: 0.1s; }
+.fin-method-pill:nth-child(4) { animation-delay: 0.15s; }
+.fin-method-pill:nth-child(5) { animation-delay: 0.2s; }
+.fin-method-pill:nth-child(6) { animation-delay: 0.25s; }
+
+.fin-method-pill:hover {
+  transform: translate3d(0, -3px, 0);
+  border-color: var(--primary);
+}
+
+.fin-method-pill.active {
+  background: var(--primary-bg);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(30, 111, 217, 0.14);
+}
+
+.fin-method-pill-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.fin-method-name {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.fin-method-pct {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.fin-method-val {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+
+.fin-method-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+
+.fin-method-bar-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  border-radius: 999px;
+  transition: transform 0.9s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fin-method-cnt {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+/* Abas de Modo de Pagamento no Modal Financeiro */
+.fin-paymode-tabs {
+  display: flex;
+  gap: 6px;
+  background: var(--bg-subtle);
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.fin-paymode-btn {
+  flex: 1;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border-radius: 7px;
+  color: var(--text-secondary);
+  background: transparent;
+  transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fin-paymode-btn.active {
+  background: var(--bg-white);
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Banner Fixo de Alertas Clínicos da Anamnese */
+.health-alert-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.09), rgba(245, 158, 11, 0.07));
+  border: 1.5px solid rgba(239, 68, 68, 0.38);
+  animation: cinematicFadeUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.health-alert-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.14);
+  color: #DC2626;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.health-alert-title {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #991B1B;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 6px;
+}
+
+.health-alert-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.health-alert-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.health-alert-pill--danger {
+  background: #DC2626;
+  color: #fff;
+}
+
+.health-alert-pill--warn {
+  background: #D97706;
+  color: #fff;
+}
+
+.health-alert-pill--info {
+  background: #475569;
+  color: #fff;
+}
+
+.health-alert-meds {
+  margin-top: 8px;
+  font-size: 0.79rem;
+  color: #7F1D1D;
+}
+
+/* Grid de Flags da Anamnese */
+.anamnesis-flags-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.anamnesis-flag {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--text);
+  transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anamnesis-flag:hover {
+  transform: translate3d(0, -1px, 0);
+  border-color: var(--primary-light);
+}
+
+.anamnesis-flag.checked.danger {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #B91C1C;
+}
+
+.anamnesis-flag.checked.warn {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #B45309;
+}
+
+.anamnesis-flag.checked.info {
+  background: rgba(30, 111, 217, 0.08);
+  border-color: rgba(30, 111, 217, 0.45);
+  color: var(--primary);
+}
+
+/* Cards de Orçamentos e Tratamentos Vivos */
+.treatment-live-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  transition: transform 0.7s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.treatment-live-card:hover {
+  border-color: var(--primary-light);
+  transform: translate3d(0, -2px, 0);
+}
+
+/* Botões de Ação no Overlay de Fotos */
+.photo-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  color: #fff;
+  border: none;
+  cursor: pointer;
+  transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.photo-act-btn:hover {
+  transform: scale(1.08);
+}
+
+.week-slot-cell:hover {
+  background: rgba(30, 111, 217, 0.05);
+}
+
+@media (max-width: 1024px) {
+  .fin-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .fin-kpi-grid {
     grid-template-columns: 1fr;
   }
 }

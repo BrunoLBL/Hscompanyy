@@ -1,14 +1,34 @@
-import { generateId, localDateStr } from '../utils/helpers.js';
+import { generateId, localDateStr, toLocalDateKey, parseLocalDate, formatCurrency } from '../utils/helpers.js';
 import { createClient } from '@supabase/supabase-js';
 
 const STORE_KEY = 'hscorp_data';
 const STORE_REV_KEY = 'hscorp_data_rev';
 const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 dias para evitar ressurreição de itens deletados
 
+export const DEFAULT_PROCEDURES = [
+  { id: 'proc_avaliacao', name: 'Avaliação', defaultPrice: 100 },
+  { id: 'proc_limpeza', name: 'Limpeza', defaultPrice: 200 },
+  { id: 'proc_restauracao', name: 'Restauração', defaultPrice: 250 },
+  { id: 'proc_extracao', name: 'Extração', defaultPrice: 300 },
+  { id: 'proc_canal', name: 'Canal', defaultPrice: 950 },
+  { id: 'proc_clareamento', name: 'Clareamento', defaultPrice: 800 },
+  { id: 'proc_implante', name: 'Implante', defaultPrice: 2800 },
+  { id: 'proc_ortodontia', name: 'Ortodontia', defaultPrice: 3500 },
+  { id: 'proc_manutencao', name: 'Manutenção', defaultPrice: 180 },
+  { id: 'proc_protese', name: 'Prótese', defaultPrice: 1600 },
+  { id: 'proc_raiox', name: 'Raio-X', defaultPrice: 80 },
+  { id: 'proc_harmonizacao', name: 'Harmonização', defaultPrice: 1200 },
+  { id: 'proc_outro', name: 'Outro', defaultPrice: 0 },
+];
+
 // Configuração do Supabase
 const supabaseUrl = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) || '';
 const supabaseKey = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) || '';
 const supabase = (supabaseUrl && supabaseKey) ? createClient(supabaseUrl, supabaseKey) : null;
+
+export function isSupabaseConfigured() {
+  return !!supabase;
+}
 
 // Identificador único desta instância (aba do navegador) — para ignorar nossos próprios updates no Realtime
 const _instanceId = generateId();
@@ -62,7 +82,7 @@ async function loadFromSupabase() {
   if (!supabase) return null;
   try {
     const { data, error } = await supabase.from('app_state').select('data').eq('id', 1).single();
-    if (error && error.code !== 'PGRST116') throw error; // ignora row not found
+    if (error && error.code !== 'PGRST116') throw error;
     return data?.data || null;
   } catch (err) {
     console.warn('Erro ao ler do Supabase:', err);
@@ -71,11 +91,11 @@ async function loadFromSupabase() {
 }
 
 // ─── Coleções e Sanitização ──────────────────────────────
-// Coleções que são arrays de objetos com campo 'id'
 const COLLECTIONS = [
   'patients', 'appointments', 'transactions', 'inventory', 'attendances',
   'cancelledAttendances', 'clinicalRecords', 'treatments', 'photos',
-  'documents', 'inventoryNotifications', 'systemLogs'
+  'documents', 'inventoryNotifications', 'systemLogs',
+  'budgets', 'waitingList'
 ];
 
 function sanitizeCollection(arr) {
@@ -86,11 +106,9 @@ function sanitizeCollection(arr) {
     if (!raw || typeof raw !== 'object') continue;
     const item = { ...raw };
     if (!isValidId(item.id)) {
-      // Corrige registros legados sem ID para impedir sobrescrita (undefined === undefined)
       item.id = generateId();
     } else if (seen.has(item.id)) {
       const prev = seen.get(item.id);
-      // Se forem registros distintos com ID colidido por bug legado, preserva ambos atribuindo novo ID
       if (JSON.stringify(prev) !== JSON.stringify(item)) {
         item.id = generateId();
       } else {
@@ -113,6 +131,9 @@ export function sanitizeData(data) {
   normalizeDentists(data);
   data.settings.dentists = sanitizeCollection(data.settings.dentists);
   data.settings.users = sanitizeCollection(data.settings.users);
+  if (Array.isArray(data.settings.proceduresCatalog)) {
+    data.settings.proceduresCatalog = sanitizeCollection(data.settings.proceduresCatalog);
+  }
   if (!data.odontograms || typeof data.odontograms !== 'object') data.odontograms = {};
   if (!data._odontogramUpdatedAt || typeof data._odontogramUpdatedAt !== 'object') data._odontogramUpdatedAt = {};
   if (!Array.isArray(data._deletions)) data._deletions = [];
@@ -130,7 +151,6 @@ function getRecordTimestamp(item) {
 function mergeCollections(localArr, remoteArr, deletedIds) {
   const map = new Map();
 
-  // Adiciona itens remotos primeiro (sanitizando IDs ausentes)
   for (const raw of (Array.isArray(remoteArr) ? remoteArr : [])) {
     if (!raw || typeof raw !== 'object') continue;
     const item = isValidId(raw.id) ? raw : { ...raw, id: generateId() };
@@ -139,7 +159,6 @@ function mergeCollections(localArr, remoteArr, deletedIds) {
     }
   }
 
-  // Sobrepõe com itens locais (mais recente vence)
   for (const raw of (Array.isArray(localArr) ? localArr : [])) {
     if (!raw || typeof raw !== 'object') continue;
     const item = isValidId(raw.id) ? raw : { ...raw, id: generateId() };
@@ -166,7 +185,6 @@ export function deepMergeData(local, remote) {
 
   const merged = { ...local };
 
-  // Combina tombstones de deleções de ambos os lados (mantém o deletedAt mais recente)
   const localDeletions = Array.isArray(local._deletions) ? local._deletions : [];
   const remoteDeletions = Array.isArray(remote._deletions) ? remote._deletions : [];
   const deletionMap = new Map();
@@ -178,7 +196,6 @@ export function deepMergeData(local, remote) {
     }
   }
 
-  // Limpa tombstones antigos (> 90 dias)
   const cutoff = Date.now() - TOMBSTONE_TTL_MS;
   merged._deletions = Array.from(deletionMap.values()).filter(d => {
     const t = new Date(d.deletedAt).getTime();
@@ -187,20 +204,15 @@ export function deepMergeData(local, remote) {
 
   const deletedIds = new Set(merged._deletions.map(d => d.id));
 
-  // Merge cada coleção de registros por ID
   for (const col of COLLECTIONS) {
-    const localArr = local[col] || [];
-    const remoteArr = remote[col] || [];
-    merged[col] = mergeCollections(localArr, remoteArr, deletedIds);
+    merged[col] = mergeCollections(local[col] || [], remote[col] || [], deletedIds);
   }
 
-  // Limita systemLogs para manter payload enxuto
   if (merged.systemLogs.length > 1000) {
     merged.systemLogs.sort((a, b) => getRecordTimestamp(a) - getRecordTimestamp(b));
     merged.systemLogs = merged.systemLogs.slice(-1000);
   }
 
-  // Merge settings (dentists E users passam por merge por ID!)
   merged.settings = { ...(remote.settings || {}), ...(local.settings || {}) };
   merged.settings.dentists = mergeCollections(
     local.settings?.dentists || [],
@@ -212,8 +224,14 @@ export function deepMergeData(local, remote) {
     remote.settings?.users || [],
     deletedIds
   );
+  if (local.settings?.proceduresCatalog || remote.settings?.proceduresCatalog) {
+    merged.settings.proceduresCatalog = mergeCollections(
+      local.settings?.proceduresCatalog || [],
+      remote.settings?.proceduresCatalog || [],
+      deletedIds
+    );
+  }
 
-  // Merge odontograms por paciente respeitando timestamp mais recente
   const localOdo = local.odontograms || {};
   const remoteOdo = remote.odontograms || {};
   const localOdoTs = local._odontogramUpdatedAt || {};
@@ -249,10 +267,6 @@ export function deepMergeData(local, remote) {
   return merged;
 }
 
-/**
- * Detecta se o estado mesclado contém registros novos, mais recentes ou deleções
- * que estão ausentes no snapshot remoto (ex: Lost Update quando 2 PCs gravam quase juntos).
- */
 export function hasMissingRemoteRecords(merged, remote) {
   if (!merged || !remote) return false;
 
@@ -271,13 +285,12 @@ export function hasMissingRemoteRecords(merged, remote) {
   };
 
   for (const col of COLLECTIONS) {
-    if (col === 'systemLogs') continue; // logs não precisam disparar re-sync em loop
+    if (col === 'systemLogs') continue;
     if (checkArrays(merged[col], remote[col])) return true;
   }
   if (checkArrays(merged.settings?.dentists, remote.settings?.dentists)) return true;
   if (checkArrays(merged.settings?.users, remote.settings?.users)) return true;
 
-  // Verifica se o remoto ainda contém algum registro que foi deletado localmente
   const deletedIds = new Set((merged._deletions || []).map(d => d.id));
   if (deletedIds.size > 0) {
     for (const col of COLLECTIONS) {
@@ -288,7 +301,6 @@ export function hasMissingRemoteRecords(merged, remote) {
     if ((remote.settings?.users || []).some(item => item && deletedIds.has(item.id))) return true;
   }
 
-  // Verifica odontogramas mais recentes
   const mTs = merged._odontogramUpdatedAt || {};
   const rTs = remote._odontogramUpdatedAt || {};
   for (const pid of Object.keys(mTs)) {
@@ -300,7 +312,7 @@ export function hasMissingRemoteRecords(merged, remote) {
   return false;
 }
 
-// ─── Persistência Local Segura (Protegida contra QuotaExceededError) ──
+// ─── Persistência Local Segura ───────────────────────────
 function safePersistLocal(data) {
   if (!hasStorage() || !data) return true;
   const revToken = `${data._instanceId || _instanceId}:${data._lastModified || Date.now()}:${_localRevision}`;
@@ -310,7 +322,6 @@ function safePersistLocal(data) {
     _lastKnownRev = revToken;
     return true;
   } catch (err) {
-    // Se estourou a cota (~5MB), tenta aparar systemLogs antigos primeiro
     if (err && (err.name === 'QuotaExceededError' || err.code === 22)) {
       console.warn('⚠️ localStorage cheio — compactando logs antigos para liberar espaço...');
       try {
@@ -336,7 +347,7 @@ function safePersistLocal(data) {
   }
 }
 
-// ─── Sincronização Multi-Aba (Mesmo Navegador) ───────────
+// ─── Sincronização Multi-Aba ─────────────────────────────
 function syncFromDiskIfChanged() {
   if (!hasStorage()) return _data;
   const diskRev = localStorage.getItem(STORE_REV_KEY);
@@ -366,21 +377,18 @@ function getLatestLocalData() {
 function bindBrowserListeners() {
   if (!hasWindow()) return;
 
-  // Escuta alterações feitas por OUTRA ABA do mesmo navegador em tempo real
   if (!_storageListenerBound) {
     _storageListenerBound = true;
     window.addEventListener('storage', (e) => {
       if (e.key !== STORE_KEY && e.key !== STORE_REV_KEY) return;
       const disk = getAll();
-      if (!disk) return;
-      if (disk._instanceId === _instanceId) return;
+      if (!disk || disk._instanceId === _instanceId) return;
       _data = _data ? deepMergeData(_data, disk) : sanitizeData(disk);
       _lastKnownRev = localStorage.getItem(STORE_REV_KEY);
       window.dispatchEvent(new CustomEvent('hscorp:data-updated', { detail: { source: 'tab' } }));
     });
   }
 
-  // Tenta sincronizar imediatamente se o usuário trocar de aba ou fechar logo após salvar
   if (!_unloadListenersBound) {
     _unloadListenersBound = true;
     window.addEventListener('visibilitychange', () => {
@@ -400,7 +408,7 @@ function bindBrowserListeners() {
   }
 }
 
-// ─── Motor de Sincronização Serializado (Imune a Race Condition) ──
+// ─── Motor de Sincronização Serializado ──────────────────
 async function performSync() {
   if (!supabase) { syncStatus = 'success'; return true; }
   if (_syncInFlight) {
@@ -413,10 +421,7 @@ async function performSync() {
   syncStatus = 'syncing';
 
   try {
-    // 1. Busca dados mais recentes do Supabase
     const remoteData = await loadFromSupabase();
-
-    // 2. Captura a revisão e o estado local MAIS RECENTE (já após o await!)
     const snapshotRev = _localRevision;
     const localData = getLatestLocalData();
     if (!localData) return false;
@@ -425,11 +430,8 @@ async function performSync() {
     merged._instanceId = _instanceId;
     merged._lastModified = new Date().toISOString();
 
-    // 3. Salva resultado do merge no Supabase
     const ok = await syncToSupabase(merged);
     if (ok) {
-      // 4. CRÍTICO: Se o usuário fez outra gravação ENQUANTO syncToSupabase estava em voo,
-      //    NUNCA sobrescreve `_data` nem `localStorage` com `merged` desatualizado!
       const currentLocal = getLatestLocalData();
       const finalData = (_localRevision !== snapshotRev && currentLocal)
         ? deepMergeData(currentLocal, merged)
@@ -442,10 +444,8 @@ async function performSync() {
       _autoHealCount = 0;
 
       if (_localRevision !== snapshotRev) {
-        // Houve nova escrita durante o upload — agenda imediatamente novo ciclo para enviá-la
         _syncQueued = true;
       }
-      console.log('💾 Dados sincronizados com merge seguro');
       return true;
     } else {
       syncStatus = 'error';
@@ -472,7 +472,6 @@ async function performSync() {
 function syncToServer(data, delayMs = 800) {
   if (!supabase) { syncStatus = 'success'; return; }
   if (_syncInFlight) {
-    // Já existe um upload em andamento — marca na fila para rodar logo ao terminar
     _syncQueued = true;
     return;
   }
@@ -483,14 +482,12 @@ function syncToServer(data, delayMs = 800) {
   }, delayMs);
 }
 
-// Sync imediata com merge — para usar antes de reload (troca de perfil / logout / import)
 export async function flushSync() {
   if (_syncTimeout) { clearTimeout(_syncTimeout); _syncTimeout = null; }
   const localData = getLatestLocalData();
   if (!localData) return false;
 
   if (supabase) {
-    // Se houver sync em andamento, aguarda finalizar e roda mais uma passada
     let safetyWait = 0;
     while (_syncInFlight && safetyWait < 50) {
       await new Promise(r => setTimeout(r, 100));
@@ -530,26 +527,20 @@ export function saveAll(data) {
   data._instanceId = _instanceId;
   _data = data;
   safePersistLocal(data);
-  syncToServer(data); // Sempre sincroniza com nuvem mesmo se localStorage falhar
+  syncToServer(data);
 }
 
 let _data = null;
 
-// ─── Supabase Realtime com Auto-Cura de Lost Update ──────
+// ─── Supabase Realtime com Auto-Cura ─────────────────────
 async function handleRealtimeUpdate() {
-  // Não descarta o evento se estivermos salvando — marca pendente para processar no finally!
   if (_isSaving || _syncInFlight) {
     _realtimePending = true;
     return;
   }
 
   const remoteData = await loadFromSupabase();
-  if (!remoteData) return;
-
-  // Ignora se veio da nossa própria instância
-  if (remoteData._instanceId === _instanceId) return;
-
-  console.log('📡 Dados atualizados por outro usuário — fazendo merge');
+  if (!remoteData || remoteData._instanceId === _instanceId) return;
 
   const localData = getLatestLocalData();
   const merged = deepMergeData(localData, remoteData);
@@ -562,11 +553,8 @@ async function handleRealtimeUpdate() {
     window.dispatchEvent(new CustomEvent('hscorp:data-updated', { detail: { source: 'remote' } }));
   }
 
-  // AUTO-CURA: se dois computadores salvaram quase ao mesmo tempo e o outro sobrescreveu
-  // um lançamento nosso no Supabase, re-enviamos o estado mesclado automaticamente!
   if (remoteLostLocal && _autoHealCount < 5) {
     _autoHealCount++;
-    console.warn(`🛡️ Auto-cura (${_autoHealCount}/5): preservando registro local ausente no remoto e re-sincronizando...`);
     _localRevision++;
     syncToServer(merged, 300);
   }
@@ -585,9 +573,7 @@ function subscribeRealtime() {
     }, () => {
       handleRealtimeUpdate();
     })
-    .subscribe((status) => {
-      console.log('📡 Realtime:', status);
-    });
+    .subscribe();
 }
 
 // ─── Inicialização ───────────────────────────────────────
@@ -595,14 +581,11 @@ export async function initStore() {
   bindBrowserListeners();
   const localData = getAll();
 
-  // 1. OFFLINE-FIRST: Se já temos dados no localStorage, usamos imediatamente
   if (localData) {
     _data = sanitizeData(localData);
     migrateUsers(_data);
     _lastKnownRev = hasStorage() ? localStorage.getItem(STORE_REV_KEY) : null;
-    console.log('⚡ initStore ultra-rápido: renderizando UI imediatamente com dados locais');
 
-    // Busca atualizações do Supabase em background sem bloquear a UI
     if (supabase) {
       setTimeout(async () => {
         try {
@@ -613,29 +596,23 @@ export async function initStore() {
             return;
           }
 
-          console.log('🔄 Buscando atualizações do Supabase em background...');
           const remoteData = await loadFromSupabase();
-
           if (remoteData) {
             if (remoteData._instanceId === _instanceId) {
               subscribeRealtime();
               return;
             }
-
-            // SEMPRE usa o estado local MAIS ATUAL (nunca o snapshot antigo do t=0!)
             const freshLocal = getLatestLocalData();
             const merged = deepMergeData(freshLocal, remoteData);
             const remoteLostLocal = hasMissingRemoteRecords(merged, remoteData);
 
             _data = merged;
             safePersistLocal(merged);
-            console.log('✅ Merge em background concluído (local + Supabase)');
 
             if (hasWindow()) {
               window.dispatchEvent(new CustomEvent('hscorp:data-updated', { detail: { source: 'init-sync' } }));
             }
 
-            // Se o dispositivo tinha lançamentos locais offline que ainda não estavam no Supabase, envia!
             if (remoteLostLocal) {
               _localRevision++;
               syncToServer(merged, 400);
@@ -654,46 +631,42 @@ export async function initStore() {
     return _data;
   }
 
-  // 2. FALLBACK: Primeiro acesso em PC novo — aguarda download do Supabase
-  console.log('⏳ Nenhum dado local encontrado. Aguardando download do Supabase...');
   if (supabase) {
     const remoteData = await loadFromSupabase();
     if (remoteData) {
       _data = sanitizeData(remoteData);
       migrateUsers(_data);
       safePersistLocal(_data);
-      console.log('✅ Dados iniciais carregados do Supabase');
       subscribeRealtime();
       return _data;
     }
   }
 
-  // 3. FALLBACK FINAL: Estrutura inicial limpa (sem dados fictícios e sem auto-sync perigoso)
-  console.log('⚠️ Nenhum dado encontrado. Inicializando estrutura segura...');
   _data = getEmptyInitialData();
   migrateUsers(_data);
   safePersistLocal(_data);
   subscribeRealtime();
-
   return _data;
 }
 
-// Garante que o array de dentistas esteja no formato de objeto {id, name, photo, type}
 function normalizeDentists(data) {
   if (data && data.settings && Array.isArray(data.settings.dentists)) {
     data.settings.dentists = data.settings.dentists.map(d => {
       if (typeof d === 'string') {
-        return { id: generateId(), name: d, photo: null, type: 'fixo', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        const now = new Date().toISOString();
+        return { id: generateId(), name: d, photo: null, type: 'fixo', cro: '', specialty: '', commissionRate: 0, createdAt: now, updatedAt: now };
       }
       if (!d || typeof d !== 'object') return null;
       if (!d.id) d.id = generateId();
       if (!d.type) d.type = 'fixo';
+      if (d.commissionRate == null) d.commissionRate = 0;
+      if (d.cro == null) d.cro = '';
+      if (d.specialty == null) d.specialty = '';
       return d;
     }).filter(Boolean);
   }
 }
 
-// ─── Migração de Usuários ────────────────────────────────
 export function ensureDentistUsers(data) {
   if (!data) return;
   if (!data.settings) data.settings = {};
@@ -725,20 +698,49 @@ function migrateUsers(data) {
     ];
   }
   ensureDentistUsers(data);
-  if (!data.documents) data.documents = [];
-  if (!data.inventoryNotifications) data.inventoryNotifications = [];
-  if (!data.systemLogs) data.systemLogs = [];
-  if (!data.cancelledAttendances) data.cancelledAttendances = [];
+  for (const col of COLLECTIONS) {
+    if (!Array.isArray(data[col])) data[col] = [];
+  }
+}
+
+// ─── Log Interno Atômico (sem disparar saveAll duplicado) ─
+function appendLogInternal(d, action, entity, entityId, description) {
+  if (!Array.isArray(d.systemLogs)) d.systemLogs = [];
+  const logged = getLoggedUser();
+  const now = new Date().toISOString();
+  d.systemLogs.push({
+    id: generateId(),
+    timestamp: now,
+    createdAt: now,
+    updatedAt: now,
+    userId: logged?.id || 'system',
+    userName: logged?.name || 'Sistema',
+    action,
+    entity,
+    entityId: entityId || null,
+    description
+  });
+  if (d.systemLogs.length > 1000) {
+    d.systemLogs = d.systemLogs.slice(-1000);
+  }
+}
+
+function recalculateTreatmentPaid(d, treatmentId) {
+  if (!isValidId(treatmentId) || !Array.isArray(d.treatments)) return;
+  const idx = d.treatments.findIndex(t => t && t.id === treatmentId);
+  if (idx < 0) return;
+  const paidSum = (d.transactions || [])
+    .filter(tx => tx && tx.treatmentId === treatmentId && tx.type === 'income' && tx.status === 'paid')
+    .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
+  d.treatments[idx] = {
+    ...d.treatments[idx],
+    paid: Math.round(paidSum * 100) / 100,
+    updatedAt: new Date().toISOString()
+  };
 }
 
 // ─── Helper Seguro de Upsert em Coleção ──────────────────
-/**
- * Salva (insere ou atualiza) um item em uma coleção.
- * - NUNCA faz match por `undefined === undefined` (causa raiz de sobrescrita!).
- * - Sempre sincroniza com alterações de outras abas no disco antes de mutar.
- * - Sempre preserva `createdAt` original e atualiza `updatedAt`.
- */
-function upsertInCollection(colGetter, item) {
+function upsertInCollection(colGetter, item, postMutate = null) {
   syncFromDiskIfChanged();
   const d = getData();
   const arr = colGetter(d);
@@ -746,17 +748,26 @@ function upsertInCollection(colGetter, item) {
   const clone = { ...item, updatedAt: now };
 
   const idx = isValidId(clone.id) ? arr.findIndex(x => x && x.id === clone.id) : -1;
-  if (idx >= 0) {
-    arr[idx] = { ...arr[idx], ...clone, createdAt: arr[idx].createdAt || clone.createdAt || now };
-    saveAll(d);
-    return arr[idx];
+  let saved;
+  const isEdit = idx >= 0;
+  const previous = isEdit ? { ...arr[idx] } : null;
+
+  if (isEdit) {
+    saved = { ...arr[idx], ...clone, createdAt: arr[idx].createdAt || clone.createdAt || now };
+    arr[idx] = saved;
   } else {
     clone.id = isValidId(clone.id) ? clone.id : generateId();
     clone.createdAt = clone.createdAt || now;
-    arr.push(clone);
-    saveAll(d);
-    return clone;
+    saved = clone;
+    arr.push(saved);
   }
+
+  if (typeof postMutate === 'function') {
+    postMutate(d, saved, isEdit, previous);
+  }
+
+  saveAll(d);
+  return saved;
 }
 
 // ─── Sessão de Login ─────────────────────────────────────
@@ -816,6 +827,41 @@ export function getData() {
   return _data;
 }
 
+// ─── Configurações da Clínica & Catálogo de Procedimentos ─
+export function getClinicInfo() {
+  const s = getData().settings || {};
+  return {
+    clinicName: s.clinicName || 'HS Corp',
+    cnpj: s.clinicInfo?.cnpj || '',
+    cro: s.clinicInfo?.cro || '',
+    phone: s.clinicInfo?.phone || '',
+    address: s.clinicInfo?.address || ''
+  };
+}
+
+export function getProceduresCatalog() {
+  const catalog = getData().settings?.proceduresCatalog;
+  if (Array.isArray(catalog) && catalog.length > 0) return catalog;
+  return DEFAULT_PROCEDURES.map(p => ({ ...p }));
+}
+
+export function saveProceduresCatalog(list) {
+  syncFromDiskIfChanged();
+  const d = getData();
+  if (!d.settings) d.settings = {};
+  const now = new Date().toISOString();
+  d.settings.proceduresCatalog = (list || []).map(p => ({
+    id: isValidId(p.id) ? p.id : generateId(),
+    name: String(p.name || '').trim(),
+    defaultPrice: Math.max(0, Number(p.defaultPrice) || 0),
+    createdAt: p.createdAt || now,
+    updatedAt: now
+  })).filter(p => p.name);
+  appendLogInternal(d, 'update', 'settings', null, `Tabela de procedimentos atualizada (${d.settings.proceduresCatalog.length} itens)`);
+  saveAll(d);
+  return d.settings.proceduresCatalog;
+}
+
 // ─── Rastreamento de Deleções (Tombstones) ───────────────
 export function trackDeletion(data, id) {
   if (!isValidId(id)) return;
@@ -827,29 +873,41 @@ export function trackDeletion(data, id) {
 export function addLog(action, entity, entityId, description) {
   syncFromDiskIfChanged();
   const d = getData();
-  if (!Array.isArray(d.systemLogs)) d.systemLogs = [];
-  const logged = getLoggedUser();
-  const now = new Date().toISOString();
-  d.systemLogs.push({
-    id: generateId(),
-    timestamp: now,
-    createdAt: now,
-    updatedAt: now,
-    userId: logged?.id || 'system',
-    userName: logged?.name || 'Sistema',
-    action,
-    entity,
-    entityId: entityId || null,
-    description
-  });
-  if (d.systemLogs.length > 1000) {
-    d.systemLogs = d.systemLogs.slice(-1000);
-  }
+  appendLogInternal(d, action, entity, entityId, description);
   saveAll(d);
 }
 
 export function getSystemLogs() {
   return getData().systemLogs || [];
+}
+
+// ─── Diagnóstico de Armazenamento ────────────────────────
+export function getStorageDiagnostics() {
+  const d = getData();
+  const fullJson = JSON.stringify(d);
+  const totalBytes = fullJson.length * 2; // UTF-16 aproximado do localStorage
+  const limitBytes = 5 * 1024 * 1024;
+  const pct = Math.min(100, Math.round((totalBytes / limitBytes) * 1000) / 10);
+
+  const sizeKB = (val) => Math.round((JSON.stringify(val || []).length * 2 / 1024) * 10) / 10;
+
+  return {
+    totalKB: Math.round((totalBytes / 1024) * 10) / 10,
+    limitKB: Math.round(limitBytes / 1024),
+    percentUsed: pct,
+    supabaseEnabled: !!supabase,
+    lastBackupAt: d.settings?.lastBackupAt || null,
+    breakdown: [
+      { label: 'Fotos Clínicas', count: (d.photos || []).length, kb: sizeKB(d.photos) },
+      { label: 'Documentos / PDFs', count: (d.documents || []).length, kb: sizeKB(d.documents) },
+      { label: 'Transações Financeiras', count: (d.transactions || []).length, kb: sizeKB(d.transactions) },
+      { label: 'Pacientes', count: (d.patients || []).length, kb: sizeKB(d.patients) },
+      { label: 'Consultas / Agenda', count: (d.appointments || []).length, kb: sizeKB(d.appointments) },
+      { label: 'Tratamentos & Orçamentos', count: (d.treatments || []).length + (d.budgets || []).length, kb: Math.round((sizeKB(d.treatments) + sizeKB(d.budgets)) * 10) / 10 },
+      { label: 'Prontuário & Odontogramas', count: (d.clinicalRecords || []).length + Object.keys(d.odontograms || {}).length, kb: Math.round((sizeKB(d.clinicalRecords) + sizeKB(d.odontograms)) * 10) / 10 },
+      { label: 'Logs do Sistema', count: (d.systemLogs || []).length, kb: sizeKB(d.systemLogs) }
+    ].sort((a, b) => b.kb - a.kb)
+  };
 }
 
 // ─── Documentos do Paciente ──────────────────────────────
@@ -861,18 +919,22 @@ export function saveDocument(doc) {
   return upsertInCollection((d) => {
     if (!Array.isArray(d.documents)) d.documents = [];
     return d.documents;
-  }, doc);
+  }, doc, (d, saved, isEdit) => {
+    appendLogInternal(d, isEdit ? 'update' : 'create', 'document', saved.id, `${isEdit ? 'Atualizou' : 'Adicionou'} documento: ${saved.type || 'Doc'} (${saved.name || ''})`);
+  });
 }
 
 export function deleteDocument(id) {
   syncFromDiskIfChanged();
   const d = getData();
+  const existing = (d.documents || []).find(doc => doc.id === id);
   trackDeletion(d, id);
   d.documents = (d.documents || []).filter(doc => doc.id !== id);
+  appendLogInternal(d, 'delete', 'document', id, `Excluiu documento: ${existing?.name || id}`);
   saveAll(d);
 }
 
-// ─── Notificações de Estoque (Dentista → Recepção) ───────
+// ─── Notificações de Estoque ─────────────────────────────
 export function getInventoryNotifications() {
   return getData().inventoryNotifications || [];
 }
@@ -898,37 +960,120 @@ export function dismissInventoryNotification(id) {
   }
 }
 
-// ─── Pacientes ───────────────────────────────────────────
+// ─── Pacientes & Recall ──────────────────────────────────
 export function getPatients() { return getData().patients || []; }
 export function getPatient(id) { return getPatients().find(p => p.id === id); }
+
 export function savePatient(p) {
   return upsertInCollection((d) => {
     if (!Array.isArray(d.patients)) d.patients = [];
     return d.patients;
-  }, p);
+  }, p, (d, saved, isEdit) => {
+    appendLogInternal(d, isEdit ? 'update' : 'create', 'patient', saved.id, `${isEdit ? 'Atualizou' : 'Cadastrou'} paciente: ${saved.name}`);
+  });
 }
+
+export function getPatientLinksSummary(patientId) {
+  const d = getData();
+  const appointments = (d.appointments || []).filter(x => x.patientId === patientId).length;
+  const treatments = (d.treatments || []).filter(x => x.patientId === patientId).length;
+  const transactions = (d.transactions || []).filter(x => x.patientId === patientId).length;
+  const clinicalRecords = (d.clinicalRecords || []).filter(x => x.patientId === patientId).length;
+  const photos = (d.photos || []).filter(x => x.patientId === patientId).length;
+  const documents = (d.documents || []).filter(x => x.patientId === patientId).length;
+  const budgets = (d.budgets || []).filter(x => x.patientId === patientId).length;
+  const total = appointments + treatments + transactions + clinicalRecords + photos + documents + budgets;
+  return { appointments, treatments, transactions, clinicalRecords, photos, documents, budgets, total };
+}
+
 export function deletePatient(id) {
   syncFromDiskIfChanged();
   const d = getData();
+  const existing = (d.patients || []).find(p => p.id === id);
   trackDeletion(d, id);
   d.patients = (d.patients || []).filter(p => p.id !== id);
+  appendLogInternal(d, 'delete', 'patient', id, `Excluiu paciente: ${existing?.name || id}`);
   saveAll(d);
+}
+
+/**
+ * Retorna pacientes ativos sem visita concluída há mais de `daysThreshold` dias (padrão 180 = 6 meses).
+ */
+export function getRecallPatients(daysThreshold = 180, now = new Date()) {
+  const d = getData();
+  const patients = (d.patients || []).filter(p => p.status === 'active');
+  const appointments = d.appointments || [];
+  const records = d.clinicalRecords || [];
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const recallList = [];
+
+  for (const p of patients) {
+    // Se já tem uma consulta futura marcada (não cancelada), não precisa de recall
+    const todayKey = localDateStr(now);
+    const hasUpcoming = appointments.some(a =>
+      a.patientId === p.id && a.status !== 'cancelled' && a.status !== 'completed' && toLocalDateKey(a.date) >= todayKey
+    );
+    if (hasUpcoming) continue;
+
+    let lastMs = 0;
+    let lastDateKey = '';
+
+    for (const a of appointments) {
+      if (a.patientId === p.id && a.status === 'completed') {
+        const key = toLocalDateKey(a.date);
+        const dt = parseLocalDate(key);
+        if (dt && dt.getTime() > lastMs) { lastMs = dt.getTime(); lastDateKey = key; }
+      }
+    }
+    for (const r of records) {
+      if (r.patientId === p.id) {
+        const key = toLocalDateKey(r.date || r.createdAt);
+        const dt = parseLocalDate(key);
+        if (dt && dt.getTime() > lastMs) { lastMs = dt.getTime(); lastDateKey = key; }
+      }
+    }
+
+    if (!lastMs && p.createdAt) {
+      const key = toLocalDateKey(p.createdAt);
+      const dt = parseLocalDate(key);
+      if (dt) { lastMs = dt.getTime(); lastDateKey = key; }
+    }
+
+    if (!lastMs) continue;
+    const daysSince = Math.floor((todayMs - lastMs) / 86400000);
+    if (daysSince >= daysThreshold) {
+      recallList.push({ patient: p, lastVisitDate: lastDateKey, daysSince });
+    }
+  }
+
+  return recallList.sort((a, b) => b.daysSince - a.daysSince);
 }
 
 // ─── Agendamentos ────────────────────────────────────────
 export function getAppointments() { return getData().appointments || []; }
 export function getAppointment(id) { return getAppointments().find(a => a.id === id); }
+
 export function saveAppointment(a) {
   return upsertInCollection((d) => {
     if (!Array.isArray(d.appointments)) d.appointments = [];
     return d.appointments;
-  }, a);
+  }, a, (d, saved, isEdit, prev) => {
+    const action = (isEdit && saved.status === 'cancelled' && prev?.status !== 'cancelled') ? 'cancel'
+      : isEdit ? 'update' : 'create';
+    const desc = action === 'cancel'
+      ? `Cancelou consulta de ${saved.patientName} (${saved.date} ${saved.time})${saved.cancelReason ? ' — ' + saved.cancelReason : ''}`
+      : `${isEdit ? 'Atualizou' : 'Agendou'} consulta de ${saved.patientName} (${saved.procedure} · ${saved.date} ${saved.time})`;
+    appendLogInternal(d, action, 'appointment', saved.id, desc);
+  });
 }
+
 export function deleteAppointment(id) {
   syncFromDiskIfChanged();
   const d = getData();
+  const existing = (d.appointments || []).find(a => a.id === id);
   trackDeletion(d, id);
   d.appointments = (d.appointments || []).filter(a => a.id !== id);
+  appendLogInternal(d, 'delete', 'appointment', id, `Excluiu consulta de ${existing?.patientName || id} (${existing?.date || ''} ${existing?.time || ''})`);
   saveAll(d);
 }
 
@@ -942,12 +1087,22 @@ export function completeAppointmentProcess(id, method = 'PIX') {
   const value = Number(appt.value) || 0;
   const alreadyHasTx = getTransactions().some(t => t.sourceAppointmentId === id);
 
+  const createdTreatment = saveTreatment({
+    patientId: appt.patientId, procedure: appt.procedure,
+    totalSessions: 1, completedSessions: 1, value: value, paid: value,
+    dentist: appt.dentist || 'Recepção', status: 'completed',
+    startDate: new Date().toISOString(),
+    durationSeconds: (appt.duration || 0) * 60
+  });
+
   if (value > 0 && !alreadyHasTx) {
     saveTransaction({
       type: 'income', date: localDateStr(),
       amount: value, description: appt.procedure,
       category: 'Procedimento', patientId: appt.patientId,
-      patientName: appt.patientName, method: method || 'PIX', status: 'paid',
+      patientName: appt.patientName, dentist: appt.dentist || 'Recepção',
+      method: method || 'PIX', status: 'paid',
+      treatmentId: createdTreatment.id,
       sourceAppointmentId: id
     });
   }
@@ -958,30 +1113,117 @@ export function completeAppointmentProcess(id, method = 'PIX') {
     notes: 'Realizado e concluído pela agenda.', tooth: null
   });
 
-  saveTreatment({
-    patientId: appt.patientId, procedure: appt.procedure,
-    totalSessions: 1, completedSessions: 1, value: value, paid: value,
-    dentist: appt.dentist || 'Recepção', status: 'completed',
-    startDate: new Date().toISOString(),
-    durationSeconds: (appt.duration || 0) * 60
-  });
-
   return true;
+}
+
+// ─── Lista de Espera da Agenda ───────────────────────────
+export function getWaitingList() { return getData().waitingList || []; }
+
+export function saveWaitingListItem(item) {
+  return upsertInCollection((d) => {
+    if (!Array.isArray(d.waitingList)) d.waitingList = [];
+    return d.waitingList;
+  }, { status: 'waiting', ...item });
+}
+
+export function deleteWaitingListItem(id) {
+  syncFromDiskIfChanged();
+  const d = getData();
+  trackDeletion(d, id);
+  d.waitingList = (d.waitingList || []).filter(w => w.id !== id);
+  saveAll(d);
 }
 
 // ─── Transações Financeiras ──────────────────────────────
 export function getTransactions() { return getData().transactions || []; }
-export function saveTransaction(t) {
+
+export function saveTransaction(t, opts = {}) {
+  const normalized = {
+    ...t,
+    amount: Math.round((Number(t.amount) || 0) * 100) / 100
+  };
+  if (normalized.status === 'paid' && !normalized.paidAt) {
+    normalized.paidAt = new Date().toISOString();
+  }
+
   return upsertInCollection((d) => {
     if (!Array.isArray(d.transactions)) d.transactions = [];
     return d.transactions;
-  }, { ...t, amount: Number(t.amount) || 0 });
+  }, normalized, (d, saved, isEdit, prev) => {
+    if (prev?.treatmentId && prev.treatmentId !== saved.treatmentId) {
+      recalculateTreatmentPaid(d, prev.treatmentId);
+    }
+    if (saved.treatmentId) {
+      recalculateTreatmentPaid(d, saved.treatmentId);
+    }
+    if (!opts.silentLog) {
+      const confirmedNow = isEdit && prev?.status !== 'paid' && saved.status === 'paid';
+      const action = confirmedNow ? 'complete' : isEdit ? 'update' : 'create';
+      const typeLabel = saved.type === 'income' ? 'Receita' : 'Despesa';
+      const desc = confirmedNow
+        ? `Confirmou pagamento (${typeLabel}): ${saved.description} — ${formatCurrency(saved.amount)} (${saved.method || '-'})`
+        : `${isEdit ? 'Editou' : 'Lançou'} ${typeLabel}: ${saved.description} — ${formatCurrency(saved.amount)} (${saved.method || '-'}, ${saved.status === 'paid' ? 'Pago' : 'Pendente'})${saved.patientName ? ' · ' + saved.patientName : ''}`;
+      appendLogInternal(d, action, 'transaction', saved.id, desc);
+    }
+  });
 }
+
+/**
+ * Grava um lote de transações (ex.: parcelamento ou pagamento misto/split) atomicamente.
+ */
+export function saveTransactionBatch(txList, logSummary = '') {
+  if (!Array.isArray(txList) || txList.length === 0) return [];
+  syncFromDiskIfChanged();
+  const d = getData();
+  if (!Array.isArray(d.transactions)) d.transactions = [];
+  const now = new Date().toISOString();
+  const created = [];
+  const affectedTreatments = new Set();
+
+  for (const item of txList) {
+    const saved = {
+      ...item,
+      id: isValidId(item.id) ? item.id : generateId(),
+      amount: Math.round((Number(item.amount) || 0) * 100) / 100,
+      paidAt: item.status === 'paid' ? (item.paidAt || now) : null,
+      createdAt: item.createdAt || now,
+      updatedAt: now
+    };
+    d.transactions.push(saved);
+    created.push(saved);
+    if (saved.treatmentId) affectedTreatments.add(saved.treatmentId);
+  }
+
+  for (const tid of affectedTreatments) {
+    recalculateTreatmentPaid(d, tid);
+  }
+
+  const total = created.reduce((s, x) => s + x.amount, 0);
+  appendLogInternal(
+    d, 'create', 'transaction', created[0].id,
+    logSummary || `Lançou lote de ${created.length} transações — Total ${formatCurrency(total)}`
+  );
+
+  saveAll(d);
+  return created;
+}
+
 export function deleteTransaction(id) {
   syncFromDiskIfChanged();
   const d = getData();
+  const existing = (d.transactions || []).find(t => t.id === id);
   trackDeletion(d, id);
   d.transactions = (d.transactions || []).filter(t => t.id !== id);
+  if (existing?.treatmentId) {
+    recalculateTreatmentPaid(d, existing.treatmentId);
+  }
+  if (existing) {
+    const typeLabel = existing.type === 'income' ? 'Receita' : 'Despesa';
+    appendLogInternal(
+      d, 'delete', 'transaction', id,
+      `Excluiu ${typeLabel}: ${existing.description} — ${formatCurrency(existing.amount)} (${existing.method || '-'})${existing.patientName ? ' · ' + existing.patientName : ''}`
+    );
+  }
   saveAll(d);
 }
 
@@ -996,8 +1238,10 @@ export function saveInventoryItem(item) {
 export function deleteInventoryItem(id) {
   syncFromDiskIfChanged();
   const d = getData();
+  const existing = (d.inventory || []).find(i => i.id === id);
   trackDeletion(d, id);
   d.inventory = (d.inventory || []).filter(i => i.id !== id);
+  appendLogInternal(d, 'delete', 'inventory', id, `Excluiu item de estoque: ${existing?.name || id}`);
   saveAll(d);
 }
 
@@ -1025,12 +1269,22 @@ export function completeAttendanceProcess(id, durationSeconds = 0, method = 'PIX
   const value = Number(attendance.value) || 0;
   const alreadyHasTx = getTransactions().some(t => t.sourceAttendanceId === id);
 
+  const createdTreatment = saveTreatment({
+    patientId: attendance.patientId, procedure: attendance.procedure,
+    totalSessions: 1, completedSessions: 1, value: value, paid: value,
+    dentist: attendance.dentist || 'Recepção', status: 'completed',
+    startDate: new Date().toISOString(),
+    durationSeconds: durationSeconds
+  });
+
   if (value > 0 && !alreadyHasTx) {
     saveTransaction({
       type: 'income', date: localDateStr(),
       amount: value, description: attendance.procedure,
       category: 'Procedimento', patientId: attendance.patientId,
-      patientName: attendance.patientName, method: method || 'PIX', status: 'paid',
+      patientName: attendance.patientName, dentist: attendance.dentist || 'Recepção',
+      method: method || 'PIX', status: 'paid',
+      treatmentId: createdTreatment.id,
       sourceAttendanceId: id
     });
   }
@@ -1039,14 +1293,6 @@ export function completeAttendanceProcess(id, durationSeconds = 0, method = 'PIX
     patientId: attendance.patientId, date: new Date().toISOString(),
     procedure: attendance.procedure, dentist: attendance.dentist || 'Recepção',
     notes: 'Realizado e concluído no atendimento.', tooth: null
-  });
-
-  saveTreatment({
-    patientId: attendance.patientId, procedure: attendance.procedure,
-    totalSessions: 1, completedSessions: 1, value: value, paid: value,
-    dentist: attendance.dentist || 'Recepção', status: 'completed',
-    startDate: new Date().toISOString(),
-    durationSeconds: durationSeconds
   });
 
   deleteAttendance(id);
@@ -1059,7 +1305,9 @@ export function saveCancelledAttendance(ca) {
   return upsertInCollection((d) => {
     if (!Array.isArray(d.cancelledAttendances)) d.cancelledAttendances = [];
     return d.cancelledAttendances;
-  }, { cancelledAt: new Date().toISOString(), ...ca });
+  }, { cancelledAt: new Date().toISOString(), ...ca }, (d, saved) => {
+    appendLogInternal(d, 'cancel', 'attendance', saved.id, `Cancelou atendimento de ${saved.patientName} (${saved.procedure}): ${saved.reason || ''}`);
+  });
 }
 
 // ─── Prontuário Clínico ──────────────────────────────────
@@ -1069,6 +1317,14 @@ export function saveClinicalRecord(r) {
     if (!Array.isArray(d.clinicalRecords)) d.clinicalRecords = [];
     return d.clinicalRecords;
   }, r);
+}
+export function deleteClinicalRecord(id) {
+  syncFromDiskIfChanged();
+  const d = getData();
+  trackDeletion(d, id);
+  d.clinicalRecords = (d.clinicalRecords || []).filter(r => r.id !== id);
+  appendLogInternal(d, 'delete', 'clinicalRecord', id, 'Excluiu registro clínico do prontuário');
+  saveAll(d);
 }
 
 // ─── Fotos ───────────────────────────────────────────────
@@ -1100,15 +1356,145 @@ export function saveOdontogram(patientId, data) {
 }
 
 // ─── Tratamentos ─────────────────────────────────────────
-export function getTreatments(patientId) { return (getData().treatments || []).filter(t => t.patientId === patientId); }
+export function getTreatments(patientId) {
+  const all = getData().treatments || [];
+  return patientId ? all.filter(t => t.patientId === patientId) : all;
+}
 export function saveTreatment(t) {
   return upsertInCollection((d) => {
     if (!Array.isArray(d.treatments)) d.treatments = [];
     return d.treatments;
   }, t);
 }
+export function deleteTreatment(id) {
+  syncFromDiskIfChanged();
+  const d = getData();
+  const existing = (d.treatments || []).find(t => t.id === id);
+  trackDeletion(d, id);
+  d.treatments = (d.treatments || []).filter(t => t.id !== id);
+  appendLogInternal(d, 'delete', 'treatment', id, `Excluiu tratamento: ${existing?.procedure || id}`);
+  saveAll(d);
+}
 
-// ─── Dados Iniciais Seguros (Sem mock para evitar contaminação) ──
+// ─── Orçamentos / Planos de Tratamento ───────────────────
+export function getBudgets(patientId) {
+  const all = getData().budgets || [];
+  return patientId ? all.filter(b => b.patientId === patientId) : all;
+}
+export function saveBudget(b) {
+  const items = Array.isArray(b.items) ? b.items : [];
+  const subtotal = items.reduce((s, it) => s + (Number(it.qty || 1) * Number(it.unitPrice || 0)), 0);
+  const discount = Math.max(0, Number(b.discount) || 0);
+  const total = Math.max(0, Math.round((subtotal - discount) * 100) / 100);
+  return upsertInCollection((d) => {
+    if (!Array.isArray(d.budgets)) d.budgets = [];
+    return d.budgets;
+  }, { status: 'draft', ...b, items, subtotal, discount, total }, (d, saved, isEdit) => {
+    appendLogInternal(d, isEdit ? 'update' : 'create', 'budget', saved.id, `${isEdit ? 'Atualizou' : 'Criou'} orçamento para ${saved.patientName || 'Paciente'} — ${formatCurrency(saved.total)}`);
+  });
+}
+export function deleteBudget(id) {
+  syncFromDiskIfChanged();
+  const d = getData();
+  trackDeletion(d, id);
+  d.budgets = (d.budgets || []).filter(b => b.id !== id);
+  appendLogInternal(d, 'delete', 'budget', id, 'Excluiu orçamento');
+  saveAll(d);
+}
+
+/**
+ * Aprova um orçamento: cria o Tratamento e gera automaticamente as parcelas no Financeiro.
+ */
+export function approveBudget(budgetId, { method = 'PIX', installments = 1, firstPaid = true, startDate = localDateStr() } = {}) {
+  syncFromDiskIfChanged();
+  const d = getData();
+  const bIdx = (d.budgets || []).findIndex(b => b.id === budgetId);
+  if (bIdx < 0) return null;
+  const budget = d.budgets[bIdx];
+  if (budget.status === 'approved') return null;
+
+  const now = new Date().toISOString();
+  const total = Number(budget.total) || 0;
+  const numInstallments = Math.max(1, Math.min(24, parseInt(installments, 10) || 1));
+  const summaryProc = (budget.items || []).map(it => it.tooth ? `${it.procedure} (D${it.tooth})` : it.procedure).join(' + ') || 'Plano de Tratamento';
+  const totalSessions = Math.max(1, (budget.items || []).reduce((s, it) => s + Math.max(1, Number(it.qty) || 1), 0));
+
+  // 1. Cria tratamento vinculado
+  const treatment = {
+    id: generateId(),
+    patientId: budget.patientId,
+    procedure: summaryProc,
+    totalSessions,
+    completedSessions: 0,
+    value: total,
+    paid: 0,
+    dentist: budget.dentist || 'Recepção',
+    status: 'in_progress',
+    budgetId: budget.id,
+    startDate: now,
+    createdAt: now,
+    updatedAt: now
+  };
+  if (!Array.isArray(d.treatments)) d.treatments = [];
+  d.treatments.push(treatment);
+
+  // 2. Gera parcelas no Financeiro vinculadas ao treatmentId
+  const baseDate = parseLocalDate(startDate) || new Date();
+  const groupId = generateId();
+  const perInstallment = Math.floor((total / numInstallments) * 100) / 100;
+  const remainder = Math.round((total - perInstallment * numInstallments) * 100) / 100;
+  if (!Array.isArray(d.transactions)) d.transactions = [];
+
+  for (let i = 0; i < numInstallments; i++) {
+    const due = new Date(baseDate.getFullYear(), baseDate.getMonth() + i, baseDate.getDate());
+    const amt = i === 0 ? Math.round((perInstallment + remainder) * 100) / 100 : perInstallment;
+    const isPaid = i === 0 && firstPaid;
+    d.transactions.push({
+      id: generateId(),
+      type: 'income',
+      date: localDateStr(due),
+      amount: amt,
+      description: numInstallments > 1 ? `${summaryProc} (${i + 1}/${numInstallments})` : summaryProc,
+      category: 'Procedimento',
+      method: method || budget.method || 'PIX',
+      patientId: budget.patientId,
+      patientName: budget.patientName,
+      dentist: budget.dentist || 'Recepção',
+      treatmentId: treatment.id,
+      budgetId: budget.id,
+      installmentGroupId: groupId,
+      installmentNumber: i + 1,
+      installmentTotal: numInstallments,
+      status: isPaid ? 'paid' : 'pending',
+      paidAt: isPaid ? now : null,
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  recalculateTreatmentPaid(d, treatment.id);
+
+  // 3. Atualiza status do orçamento
+  d.budgets[bIdx] = {
+    ...budget,
+    status: 'approved',
+    method,
+    installments: numInstallments,
+    treatmentId: treatment.id,
+    approvedAt: now,
+    updatedAt: now
+  };
+
+  appendLogInternal(
+    d, 'complete', 'budget', budget.id,
+    `Aprovou orçamento de ${budget.patientName} (${formatCurrency(total)}, ${numInstallments}x ${method}) -> gerou tratamento e financeiro`
+  );
+
+  saveAll(d);
+  return { budget: d.budgets[bIdx], treatment };
+}
+
+// ─── Dados Iniciais Seguros ──────────────────────────────
 function getEmptyInitialData() {
   const allPerms = ['dashboard','atendimentos','pacientes','agenda','financeiro','estoque','relatorios','configuracoes','whatsapp','dentistas'];
   const recepPerms = ['dashboard','atendimentos','pacientes','agenda','estoque','configuracoes','whatsapp','dentistas'];
@@ -1125,6 +1511,8 @@ function getEmptyInitialData() {
     inventory: [],
     clinicalRecords: [],
     treatments: [],
+    budgets: [],
+    waitingList: [],
     photos: [],
     documents: [],
     odontograms: {},
@@ -1136,14 +1524,19 @@ function getEmptyInitialData() {
     _deletions: [],
     settings: {
       clinicName: 'HS Corp',
+      clinicInfo: { cnpj: '', cro: '', phone: '', address: '' },
       dentists: [],
-      users: defaultUsers
+      users: defaultUsers,
+      proceduresCatalog: DEFAULT_PROCEDURES.map(p => ({ ...p }))
     }
   };
 }
 
 export function exportData() {
   const d = getData();
+  if (!d.settings) d.settings = {};
+  d.settings.lastBackupAt = new Date().toISOString();
+  saveAll(d);
   const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

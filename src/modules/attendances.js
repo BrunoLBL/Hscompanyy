@@ -1,6 +1,6 @@
 import { icon } from '../utils/icons.js';
 import { formatDate, escapeHTML, isNoShow, localDateStr, isoToLocalDateStr } from '../utils/helpers.js';
-import { getAttendances, saveAttendance, getPatients, getAppointments, saveAppointment, getData, completeAttendanceProcess, savePatient, deleteAttendance, getCancelledAttendances, saveCancelledAttendance } from './store.js';
+import { getAttendances, saveAttendance, getPatients, getAppointments, saveAppointment, getData, completeAttendanceProcess, savePatient, deleteAttendance, getCancelledAttendances, saveCancelledAttendance, getProceduresCatalog } from './store.js';
 import { openModal, closeAllModals } from '../components/modal.js';
 import { toast } from '../components/toast.js';
 
@@ -420,7 +420,7 @@ function openDashboardPopup(title, appointments, statusKey) {
 
 function openNewAttendanceModal(parentContainer) {
   const patients = getPatients().filter(p => p.status === 'active');
-  const procedures = ['Avaliação', 'Limpeza', 'Restauração', 'Extração', 'Canal', 'Clareamento', 'Implante', 'Ortodontia', 'Prótese', 'Raio-X', 'Manutenção', 'Harmonização', 'Outro'];
+  const catalog = getProceduresCatalog();
   const todayAppts = getAppointments().filter(a => a.date === localDateStr() && !['completed', 'cancelled'].includes(a.status));
   const dentists = getData().settings?.dentists || [];
 
@@ -471,7 +471,7 @@ function openNewAttendanceModal(parentContainer) {
             <label>Procedimento *</label>
             <select id="attProc">
               <option value="">Selecione...</option>
-              ${procedures.map(p => `<option value="${p}">${p}</option>`).join('')}
+              ${catalog.map(p => `<option value="${escapeHTML(p.name)}" data-price="${p.defaultPrice || 0}">${escapeHTML(p.name)}${p.defaultPrice > 0 ? ` (R$ ${Number(p.defaultPrice).toFixed(0)})` : ''}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
@@ -560,6 +560,14 @@ function openNewAttendanceModal(parentContainer) {
       inputWrap.style.display = 'none';
       btn.innerHTML = `${icon('user', 16)} Avulso`;
       btn.classList.replace('btn-primary', 'btn-secondary');
+    }
+  });
+
+  modal.querySelector('#attProc').addEventListener('change', (e) => {
+    const price = Number(e.target.selectedOptions[0]?.dataset?.price || 0);
+    const valEl = modal.querySelector('#attValue');
+    if (price > 0 && !valEl.value) {
+      valEl.value = price.toFixed(2);
     }
   });
 

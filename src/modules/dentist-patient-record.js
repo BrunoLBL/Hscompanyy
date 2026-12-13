@@ -1,10 +1,11 @@
 import { icon } from '../utils/icons.js';
-import { formatDate, formatDateTime, formatPhone, formatCPF, getInitials, getAge, escapeHTML, localDateTimeStr, compressImage } from '../utils/helpers.js';
-import { getPatient, getClinicalRecords, saveClinicalRecord, getPhotos, savePhoto } from '../modules/store.js';
+import { formatDate, formatDateTime, formatPhone, formatCPF, getInitials, getAge, escapeHTML, localDateTimeStr } from '../utils/helpers.js';
+import { getPatient, getClinicalRecords, saveClinicalRecord, deleteClinicalRecord, getPhotos } from '../modules/store.js';
 import { navigate } from '../modules/router.js';
 import { toast } from '../components/toast.js';
 import { openModal, closeAllModals } from '../components/modal.js';
 import { renderOdontogramModule } from '../components/odontogram.js';
+import { renderHealthAlertBanner, renderAnamnesisTab, renderPhotosTab, openPrescriptionModal, openCertificateModal } from '../components/clinical-helpers.js';
 
 let currentTab = 'dados';
 
@@ -15,23 +16,28 @@ export function renderDentistPatientRecord(container, patientId) {
     return;
   }
 
+  const dentistName = sessionStorage.getItem('dentist_portal_user') || 'Dentista';
   const photos = getPhotos(patientId);
 
   container.innerHTML = `
     <div style="min-height:100vh;background:var(--bg);display:flex;flex-direction:column;">
-      <!-- Header -->
-      <header style="background:#fff;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);box-shadow:0 2px 10px rgba(0,0,0,0.02);">
+      <header style="background:#fff;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);box-shadow:0 2px 10px rgba(0,0,0,0.02);flex-wrap:wrap;gap:10px">
         <div style="display:flex;align-items:center;gap:12px;">
           <button class="btn btn-secondary btn-sm" id="backToPortalBtn">${icon('arrowLeft', 16)} Voltar ao Portal</button>
           <div>
             <h1 style="font-size:1.1rem;font-weight:700;margin:0;">Prontuário do Paciente</h1>
-            <div style="font-size:0.8rem;color:var(--text-secondary);">Visualização do Dentista</div>
+            <div style="font-size:0.8rem;color:var(--text-secondary);">Visualização Clínica — ${escapeHTML(dentistName)}</div>
           </div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-secondary btn-sm" id="dentistRxBtn">${icon('clipboard', 14)} Receituário</button>
+          <button class="btn btn-secondary btn-sm" id="dentistCertBtn">${icon('fileText', 14)} Atestado</button>
         </div>
       </header>
 
-      <!-- Patient Info -->
       <div style="padding:20px;max-width:1200px;margin:0 auto;width:100%;">
+        <div id="dentistHealthAlertSlot">${renderHealthAlertBanner(p)}</div>
+
         <div class="card" style="margin-bottom:20px;">
           <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
             <div class="patient-avatar" style="width:60px;height:60px;font-size:1.2rem">${getInitials(p.name)}</div>
@@ -45,9 +51,9 @@ export function renderDentistPatientRecord(container, patientId) {
           </div>
         </div>
 
-        <!-- Tabs (only clinical relevant ones) -->
         <div class="tabs" id="dentistRecordTabs">
           <button class="tab-btn ${currentTab==='dados'?'active':''}" data-tab="dados">Dados Pessoais</button>
+          <button class="tab-btn ${currentTab==='anamnese'?'active':''}" data-tab="anamnese">${icon('heart', 13)} Anamnese</button>
           <button class="tab-btn ${currentTab==='historico'?'active':''}" data-tab="historico">Histórico Clínico</button>
           <button class="tab-btn ${currentTab==='odontograma'?'active':''}" data-tab="odontograma">Odontograma</button>
           <button class="tab-btn ${currentTab==='fotos'?'active':''}" data-tab="fotos" id="dentistPhotosTabBtn">Fotos (${photos.length})</button>
@@ -57,11 +63,13 @@ export function renderDentistPatientRecord(container, patientId) {
     </div>
   `;
 
-  document.getElementById('backToPortalBtn').onclick = () => {
-    navigate('/portal');
-  };
+  document.getElementById('backToPortalBtn').onclick = () => navigate('/portal');
+  document.getElementById('dentistRxBtn').onclick = () => openPrescriptionModal(getPatient(patientId) || p, dentistName);
+  document.getElementById('dentistCertBtn').onclick = () => openCertificateModal(getPatient(patientId) || p, dentistName);
 
-  function updatePhotoCount() {
+  function refreshHeaderAndCounts() {
+    const slot = document.getElementById('dentistHealthAlertSlot');
+    if (slot) slot.innerHTML = renderHealthAlertBanner(getPatient(patientId) || p);
     const btn = document.getElementById('dentistPhotosTabBtn');
     if (btn) btn.textContent = `Fotos (${getPhotos(patientId).length})`;
   }
@@ -75,16 +83,16 @@ export function renderDentistPatientRecord(container, patientId) {
     });
   });
 
-  // Sempre lê dados frescos do store ao alternar entre abas
   function renderTab() {
     const tc = document.getElementById('dentistTabContent');
     if (!tc) return;
-    updatePhotoCount();
+    refreshHeaderAndCounts();
     switch (currentTab) {
       case 'dados': renderDados(tc, getPatient(patientId) || p); break;
-      case 'historico': renderHistorico(tc, patientId, getClinicalRecords(patientId)); break;
-      case 'odontograma': renderOdontogramTab(tc, patientId); break;
-      case 'fotos': renderFotos(tc, patientId, getPhotos(patientId), updatePhotoCount); break;
+      case 'anamnese': renderAnamnesisTab(tc, patientId, refreshHeaderAndCounts); break;
+      case 'historico': renderHistorico(tc, patientId, dentistName); break;
+      case 'odontograma': renderOdontogramModule(tc, patientId); break;
+      case 'fotos': renderPhotosTab(tc, patientId, refreshHeaderAndCounts); break;
     }
   }
   renderTab();
@@ -101,89 +109,87 @@ function renderDados(tc, p) {
   </div></div>`;
 }
 
-function renderHistorico(tc, patientId, records) {
-  const sorted = [...records].sort((a,b)=>new Date(b.date || b.createdAt || 0)-new Date(a.date || a.createdAt || 0));
-  tc.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:16px">
-    <button class="btn btn-primary btn-sm" id="addRecordBtnDentist">${icon('plus',14)} Novo Registro</button>
-  </div>
-  ${sorted.length === 0 ? '<div class="card"><div class="empty-state"><h3>Nenhum registro clínico</h3></div></div>' : `
-  <div class="card"><div class="timeline">
-    ${sorted.map(r => `
-      <div class="timeline-item">
-        <div class="t-date">${formatDateTime(r.date)}</div>
-        <div class="t-title">${escapeHTML(r.procedure)} ${r.tooth?'(Dente '+escapeHTML(r.tooth)+')':''}</div>
-        <div class="t-desc">${escapeHTML(r.dentist)} — ${escapeHTML(r.notes||'')}</div>
-      </div>
-    `).join('')}
-  </div></div>`}`;
-
-  document.getElementById('addRecordBtnDentist')?.addEventListener('click', () => {
-    const dentistName = sessionStorage.getItem('dentist_portal_user') || 'Dentista';
-    let isSubmitting = false;
-    const modal = openModal({
-      title: 'Novo Registro Clínico', content: `
-        <div class="form-row">
-          <div class="form-group"><label>Procedimento</label><input type="text" id="recProc"/></div>
-          <div class="form-group"><label>Dente (opcional)</label><input type="text" id="recTooth" placeholder="Ex: 36"/></div>
-        </div>
-        <div class="form-row">
-          <div class="form-group"><label>Dentista</label><input type="text" id="recDentist" value="${escapeHTML(dentistName)}" readonly style="background:var(--bg-lighter)"/></div>
-          <div class="form-group"><label>Data</label><input type="datetime-local" id="recDate" value="${localDateTimeStr()}"/></div>
-        </div>
-        <div class="form-group"><label>Observações</label><textarea id="recNotes" rows="3"></textarea></div>
-      `, footer: `<button class="btn btn-secondary" id="cancelRecDentistBtn">Cancelar</button>
-        <button class="btn btn-primary" id="saveRecBtn">Salvar</button>`
-    });
-    modal.querySelector('#cancelRecDentistBtn').onclick = () => modal.remove();
-    modal.querySelector('#saveRecBtn').onclick = () => {
-      if (isSubmitting) return;
-      const proc = modal.querySelector('#recProc').value.trim();
-      if (!proc) { toast.error('Procedimento é obrigatório'); return; }
-      isSubmitting = true;
-      const dateInput = modal.querySelector('#recDate').value;
-      saveClinicalRecord({ patientId, procedure: proc, tooth: modal.querySelector('#recTooth').value.trim(),
-        dentist: modal.querySelector('#recDentist').value, date: dateInput ? new Date(dateInput).toISOString() : new Date().toISOString(),
-        notes: modal.querySelector('#recNotes').value.trim() });
-      closeAllModals(); toast.success('Registro salvo!');
-      renderHistorico(tc, patientId, getClinicalRecords(patientId));
-    };
-  });
-}
-
-function renderOdontogramTab(tc, patientId) {
-  renderOdontogramModule(tc, patientId);
-}
-
-function renderFotos(tc, patientId, photos, onUpdate) {
-  tc.innerHTML = `
-    <div style="display:flex;justify-content:flex-end;margin-bottom:16px">
-      <button class="btn btn-primary btn-sm" id="addPhotoBtnDentist">${icon('camera',14)} Adicionar Fotos</button>
-      <input type="file" id="photoInputDentist" accept="image/*" multiple style="display:none"/>
+function renderHistorico(tc, patientId, dentistName) {
+  function draw() {
+    const records = getClinicalRecords(patientId);
+    const sorted = [...records].sort((a,b) => new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0));
+    tc.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:16px">
+      <button class="btn btn-primary btn-sm" id="addRecordBtnDentist">${icon('plus',14)} Novo Registro</button>
     </div>
-    ${photos.length === 0 ? '<div class="card"><div class="empty-state"><h3>Nenhuma foto</h3><p>Adicione fotos clínicas do paciente</p></div></div>' : `
-    <div class="photo-grid">
-      ${photos.map(ph => `
-        <div class="photo-card">
-          <img src="${ph.data}" alt="${escapeHTML(ph.category||'Foto')}"/>
-          <div class="photo-overlay">
-            <span>${escapeHTML(ph.category||'Foto')} · ${formatDate(ph.createdAt)}</span>
+    ${sorted.length === 0 ? '<div class="card"><div class="empty-state"><h3>Nenhum registro clínico</h3></div></div>' : `
+    <div class="card"><div class="timeline">
+      ${sorted.map(r => `
+        <div class="timeline-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+          <div>
+            <div class="t-date">${formatDateTime(r.date)}</div>
+            <div class="t-title">${escapeHTML(r.procedure)} ${r.tooth?'(Dente '+escapeHTML(r.tooth)+')':''}</div>
+            <div class="t-desc">${escapeHTML(r.dentist)} — ${escapeHTML(r.notes||'')}</div>
+          </div>
+          <div class="action-cell" style="flex-shrink:0">
+            <button title="Editar" data-d-edit-rec="${r.id}">${icon('edit', 13)}</button>
+            <button title="Excluir" data-d-del-rec="${r.id}">${icon('trash', 13)}</button>
           </div>
         </div>
       `).join('')}
-    </div>`}`;
+    </div></div>`}`;
 
-  document.getElementById('addPhotoBtnDentist')?.addEventListener('click', () => document.getElementById('photoInputDentist').click());
-  document.getElementById('photoInputDentist')?.addEventListener('change', (e) => {
-    Array.from(e.target.files).forEach(async (file) => {
-      try {
-        const compressed = await compressImage(file, 1200, 0.78);
-        savePhoto({ patientId, data: compressed, category: 'Clínica', name: file.name });
-        toast.success('Foto adicionada!');
-        if (onUpdate) onUpdate();
-        renderFotos(tc, patientId, getPhotos(patientId), onUpdate);
-      } catch {
-        toast.error('Erro ao processar imagem');
-      }
+    const openRecForm = (existing) => {
+      let isSubmitting = false;
+      const modal = openModal({
+        title: existing ? 'Editar Registro Clínico' : 'Novo Registro Clínico',
+        content: `
+          <div class="form-row">
+            <div class="form-group"><label>Procedimento *</label><input type="text" id="recProc" value="${escapeHTML(existing?.procedure || '')}"/></div>
+            <div class="form-group"><label>Dente (opcional)</label><input type="text" id="recTooth" value="${escapeHTML(existing?.tooth || '')}" placeholder="Ex: 36"/></div>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label>Dentista</label><input type="text" id="recDentist" value="${escapeHTML(existing?.dentist || dentistName)}" readonly style="background:var(--bg-lighter)"/></div>
+            <div class="form-group"><label>Data</label><input type="datetime-local" id="recDate" value="${existing?.date ? localDateTimeStr(new Date(existing.date)) : localDateTimeStr()}"/></div>
+          </div>
+          <div class="form-group"><label>Observações</label><textarea id="recNotes" rows="3">${escapeHTML(existing?.notes || '')}</textarea></div>
+        `,
+        footer: `<button class="btn btn-secondary" id="cancelRecDentistBtn">Cancelar</button>
+          <button class="btn btn-primary" id="saveRecBtn">Salvar</button>`
+      });
+      modal.querySelector('#cancelRecDentistBtn').onclick = () => modal.remove();
+      modal.querySelector('#saveRecBtn').onclick = () => {
+        if (isSubmitting) return;
+        const proc = modal.querySelector('#recProc').value.trim();
+        if (!proc) { toast.error('Procedimento é obrigatório'); return; }
+        isSubmitting = true;
+        const dateInput = modal.querySelector('#recDate').value;
+        saveClinicalRecord({
+          ...(existing || {}),
+          patientId,
+          procedure: proc,
+          tooth: modal.querySelector('#recTooth').value.trim(),
+          dentist: modal.querySelector('#recDentist').value,
+          date: dateInput ? new Date(dateInput).toISOString() : new Date().toISOString(),
+          notes: modal.querySelector('#recNotes').value.trim()
+        });
+        closeAllModals();
+        toast.success('Registro salvo!');
+        draw();
+      };
+    };
+
+    tc.querySelector('#addRecordBtnDentist')?.addEventListener('click', () => openRecForm(null));
+    tc.querySelectorAll('[data-d-edit-rec]').forEach(btn => {
+      btn.onclick = () => {
+        const rec = getClinicalRecords(patientId).find(r => r.id === btn.dataset.dEditRec);
+        if (rec) openRecForm(rec);
+      };
     });
-  });
+    tc.querySelectorAll('[data-d-del-rec]').forEach(btn => {
+      btn.onclick = () => {
+        if (confirm('Excluir este registro clínico?')) {
+          deleteClinicalRecord(btn.dataset.dDelRec);
+          toast.success('Registro excluído.');
+          draw();
+        }
+      };
+    });
+  }
+
+  draw();
 }
